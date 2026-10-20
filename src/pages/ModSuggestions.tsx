@@ -58,6 +58,7 @@ const defaultFilters: ModListFilters = {
   loader: "all",
   side: "all",
   status: "all",
+  deletion: "all",
   sort: "nameAsc",
 };
 
@@ -468,6 +469,7 @@ export function ModSuggestionsPage() {
             onClear={clearSearchAndFilters}
             showClear={hasActiveFilters || search.trim().length > 0}
             showSideFilter={false}
+            showDeletionFilter={false}
           />
         }
       />
@@ -1199,7 +1201,7 @@ function SuggestionActionsMenu({
         <DropdownMenu.Content
           align="end"
           sideOffset={6}
-          className="z-50 min-w-40 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 shadow-lg"
+          className="modly-dropdown-motion z-50 min-w-40 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 shadow-lg"
           onClick={(event) => event.stopPropagation()}
         >
           <ActionMenuItem

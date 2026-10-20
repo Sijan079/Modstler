@@ -3,20 +3,27 @@ import { useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
-  AlertTriangle,
-  CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
   FileDown,
+  Flag,
+  FlagOff,
+  ListX,
+  LoaderCircle,
   Menu,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldCheck,
+  ShieldX,
+  Trash2,
   Upload,
-  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Tooltip } from "@/components/ui/tooltip";
 import { ThemedSelect } from "@/components/ui/themed-select";
 import { ChangePlanDialog } from "@/components/mods/ChangePlanDialog";
 import { PageShell } from "@/components/layout/PageShell";
@@ -30,11 +37,9 @@ import { ModFilters } from "@/components/mods/ModFilters";
 import { CategoryManager } from "@/components/mods/CategoryManager";
 import { useInstances } from "@/hooks/useInstances";
 import {
-  useCheckModIntegrity,
   useLatestModIntegrityAudit,
   useMods,
-  useResetModMetadata,
-  useScanMods,
+  useSetModsToBeDeleted,
   useToggleMod,
   useUpdateModMetadata,
   useBulkUpdateModMetadata,
@@ -42,14 +47,16 @@ import {
 import { useCategories } from "@/hooks/useCategories";
 import { useAppStore, filterMods, type ModListFilters } from "@/store/app";
 import { api } from "@/lib/api";
+import { useModDeletionJob } from "@/store/mod-deletion-job";
+import { startModScanJob, useModScanJob } from "@/store/mod-scan-job";
+import { startModAuditJob, useModAuditJob } from "@/store/mod-audit-job";
+import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { buildExportDefaultPath } from "@/lib/export-paths";
 import type {
   ExportModsZipInput,
   ChangeRequest,
   Instance,
   ModFile,
-  ModIntegrityAudit,
-  ModIntegrityReport,
 } from "@/lib/types";
 
 const defaultFilters: ModListFilters = {
@@ -57,8 +64,10 @@ const defaultFilters: ModListFilters = {
   loader: "all",
   side: "all",
   status: "all",
+  deletion: "all",
   sort: "nameAsc",
 };
+const modsPageSize = 25;
 
 export function ModsPage() {
   const { data: instances = [] } = useInstances();
@@ -95,33 +104,45 @@ function ModsWorkspace({
 
   const { data: mods = [], isLoading } = useMods(instanceId);
   const { data: categories = [] } = useCategories(instanceId);
-  const scanMutation = useScanMods();
-  const integrityMutation = useCheckModIntegrity();
+  const scanRunning = useModScanJob((job) => job.status === "running");
+  const auditRunning = useModAuditJob((job) => job.status === "running");
+  const activeModChangeJob = useModChangeJobLock((job) => job.activeJob);
   const { data: latestIntegrityAudit = null } = useLatestModIntegrityAudit(instanceId);
   const toggleMutation = useToggleMod();
+  const bulkToggleMutation = useMutation({
+    mutationFn: ({ instanceId, modIds, enabled }: { instanceId: string; modIds: string[]; enabled: boolean }) =>
+      Promise.allSettled(modIds.map((modId) => api.mods.toggle(instanceId, modId, enabled))),
+    onSuccess: (_, { instanceId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["mods", instanceId] });
+    },
+  });
+  const deletionMarkMutation = useSetModsToBeDeleted();
+  const deletionRunning = useModDeletionJob((job) => job.status === "running");
   const updateMetaMutation = useUpdateModMetadata();
   const bulkUpdateMetaMutation = useBulkUpdateModMetadata();
-  const resetMetaMutation = useResetModMetadata();
   const exportZipMutation = useMutation({
     mutationFn: (input: ExportModsZipInput) => api.instances.exportModsZip(input),
   });
 
   const [modSearch, setModSearch] = useState("");
   const [filters, setFilters] = useState<ModListFilters>(defaultFilters);
+  const [page, setPage] = useState(1);
   const [dragOver, setDragOver] = useState(false);
   const [editingMod, setEditingMod] = useState<ModFile | null>(null);
   const [linkedNotice, setLinkedNotice] = useState<string | null>(null);
   const [selectedModIds, setSelectedModIds] = useState<string[]>([]);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkToggleError, setBulkToggleError] = useState<string | null>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [changeRequests, setChangeRequests] = useState<ChangeRequest[]>([]);
+  const [copySource, setCopySource] = useState<ModFile | null>(null);
+  const [copyDestinationId, setCopyDestinationId] = useState("");
+  const [copyReview, setCopyReview] = useState<{ mod: ModFile; destination: Instance } | null>(null);
   const [backupsOpen, setBackupsOpen] = useState(false);
   const [backups, setBackups] = useState<import("@/lib/types").ChangeBackup[]>([]);
   const [restoreTarget, setRestoreTarget] = useState<import("@/lib/types").ChangeBackup | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [activeIntegrityAudit, setActiveIntegrityAudit] = useState<ModIntegrityAudit | null>(null);
-  const [dismissedAuditAt, setDismissedAuditAt] = useState<string | null>(null);
   useEffect(() => {
     if (!linkedPath || isLoading) return;
     let cancelled = false;
@@ -155,6 +176,29 @@ function ModsWorkspace({
     () => filterMods(mods, modSearch, filters),
     [mods, modSearch, filters]
   );
+  const pageCount = Math.max(1, Math.ceil(filteredMods.length / modsPageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageMods = filteredMods.slice((currentPage - 1) * modsPageSize, currentPage * modsPageSize);
+  const selectedHasDeletionMark = mods.some((mod) => mod.toBeDeleted && selectedModIds.includes(mod.id));
+  const selectedDisabledMods = mods.filter((mod) => !mod.enabled && selectedModIds.includes(mod.id));
+  const selectedEnabledMods = mods.filter((mod) => mod.enabled && selectedModIds.includes(mod.id));
+  const enableSelected = selectedDisabledMods.length > 0;
+  const toggleSelectedMods = () => {
+    if (!instanceId) return;
+    const modIds = (enableSelected ? selectedDisabledMods : selectedEnabledMods).map((mod) => mod.id);
+    if (modIds.length === 0) return;
+    setBulkToggleError(null);
+    bulkToggleMutation.mutate({ instanceId, modIds, enabled: enableSelected }, {
+      onSuccess: (results) => {
+        const failedCount = results.filter((result) => result.status === "rejected").length;
+        if (failedCount > 0) {
+          setBulkToggleError(`Could not ${enableSelected ? "enable" : "disable"} ${failedCount} mod${failedCount === 1 ? "" : "s"}.`);
+        }
+      },
+    });
+  };
+  useEffect(() => { setPage(1); }, [modSearch, filters]);
+  useEffect(() => { setPage((current) => Math.min(current, pageCount)); }, [pageCount]);
   useEffect(() => {
     const availableIds = new Set(mods.map((mod) => mod.id));
     setSelectedModIds((current) => current.filter((id) => availableIds.has(id)));
@@ -167,16 +211,19 @@ function ModsWorkspace({
     () => filteredMods.filter((mod) => mod.enabled),
     [filteredMods]
   );
-  const visibleIntegrityAudit = activeIntegrityAudit ?? latestIntegrityAudit;
-  const showIntegrityAudit =
-    integrityMutation.isPending ||
-    (!!visibleIntegrityAudit && visibleIntegrityAudit.auditedAt !== dismissedAuditAt);
-
+  const copyRequests = useMemo<ChangeRequest[]>(() => copyReview ? [{
+    kind: "add",
+    instanceId: copyReview.destination.id,
+    sourcePath: copyReview.mod.filePath,
+    fileName: copyReview.mod.fileName.replace(/\.disabled$/i, ""),
+  }] : [], [copyReview]);
   const hasActiveFilters =
     filters.categoryId !== null ||
     filters.loader !== "all" ||
     filters.side !== "all" ||
-    filters.status !== "all";
+    filters.status !== "all" ||
+    filters.deletion !== "all" ||
+    filters.sort !== "nameAsc";
 
   const clearSearchAndFilters = () => {
     setModSearch("");
@@ -193,6 +240,7 @@ function ModsWorkspace({
 
   const handleAddMods = async () => {
     if (!instanceId) return;
+    setToolsOpen(false);
     const files = await open({
       multiple: true,
       filters: [{ name: "Mod JAR", extensions: ["jar"] }],
@@ -243,26 +291,13 @@ function ModsWorkspace({
   const handleIntegrityAudit = () => {
     if (!instanceId) return;
     setToolsOpen(false);
-    setActiveIntegrityAudit(null);
-    setDismissedAuditAt(null);
-    integrityMutation.mutate(instanceId, {
-      onSuccess: setActiveIntegrityAudit,
-    });
+    startModAuditJob(instanceId, queryClient);
   };
 
   const handleScan = () => {
     if (!instanceId) return;
     setToolsOpen(false);
-    scanMutation.mutate(instanceId, {
-      onSuccess: async () => {
-        const settings = await api.settings.get();
-        if (settings.autoAuditAfterScan) {
-          integrityMutation.mutate(instanceId, {
-            onSuccess: setActiveIntegrityAudit,
-          });
-        }
-      },
-    });
+    startModScanJob(instanceId, queryClient);
   };
 
   const handleMenuExportModList = async () => {
@@ -304,9 +339,19 @@ function ModsWorkspace({
     setEditingMod(null);
     setChangeRequests([{ kind: "remove", instanceId: mod.instanceId, targetModId: mod.id }]);
   };
-  const replaceMod = async (mod: ModFile) => {
-    const sourcePath = await open({ multiple: false, filters: [{ name: "Mod JAR", extensions: ["jar"] }] });
-    if (typeof sourcePath === "string") setChangeRequests([{ kind: "replace", instanceId: mod.instanceId, targetModId: mod.id, sourcePath }]);
+  const confirmDeleteSelectedMods = () => {
+    if (!instanceId) return;
+    setChangeRequests(selectedModIds.map((targetModId) => ({ kind: "remove", instanceId, targetModId })));
+  };
+  const copyMod = (mod: ModFile) => {
+    setCopySource(mod);
+    setCopyDestinationId("");
+  };
+  const reviewCopy = () => {
+    const destination = instances.find((instance) => instance.id === copyDestinationId);
+    if (!copySource || !destination || destination.id === copySource.instanceId) return;
+    setCopyReview({ mod: copySource, destination });
+    setCopySource(null);
   };
   const showBackups = async () => {
     if (!instanceId) return;
@@ -329,43 +374,35 @@ function ModsWorkspace({
     } catch (error) { setBackupError(String(error)); }
   };
 
-  const description =
-    mods.length > 0 ? (
-      <>
-        View and manage mod JARs with extracted metadata
-        <span className="ml-1 text-[var(--color-foreground)]">
-          - {filteredMods.length} of {mods.length} shown
-        </span>
-      </>
-    ) : (
-      "View and manage mod JARs with extracted metadata"
-    );
-
   return (
     <div className="flex flex-col gap-5">
       <PageShell
-        title="Mods"
-        description={description}
-        controls={
-          <>
+        title={
+          <span className="flex flex-wrap items-center gap-3">
             <ThemedSelect
-              className="min-w-[11rem]"
+              appearance="heading"
               value={instanceId ?? ""}
               onValueChange={(value) => setSelectedInstance(value || null)}
               aria-label="Select instance"
-              options={[{ value: "", label: "Select instance" }, ...instances.map((instance) => ({ value: instance.id, label: instance.name }))]}
+              disabled={instances.length === 0}
+              placeholder="Select instance"
+              options={instances.map((instance) => ({ value: instance.id, label: instance.name }))}
             />
-            <Button
-              variant="outline"
-              disabled={!instanceId}
-              onClick={handleAddMods}
-            >
-              <Plus className="h-4 w-4" />
-              Add Mods
-            </Button>
+            {latestIntegrityAudit && (
+              <Tooltip content={`${latestIntegrityAudit.status === "clean" ? "Healthy" : "Not healthy"} · ${formatAuditDate(latestIntegrityAudit.auditedAt)}`}>
+                <span tabIndex={0} aria-label={`Security audit: ${latestIntegrityAudit.status === "clean" ? "Healthy" : "Not healthy"}, ${formatAuditDate(latestIntegrityAudit.auditedAt)}`} className={`inline-flex items-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] ${latestIntegrityAudit.status === "clean" ? "text-emerald-400" : "text-red-400"}`}>
+                  {latestIntegrityAudit.status === "clean" ? <ShieldCheck aria-hidden="true" className="h-5 w-5" /> : <ShieldX aria-hidden="true" className="h-5 w-5" />}
+                </span>
+              </Tooltip>
+            )}
+          </span>
+        }
+        controls={
+          <>
             <div className="relative">
               <Button
-                variant="outline"
+                variant="ghost"
+                className={toolsOpen ? "bg-transparent text-[var(--color-primary)] hover:bg-transparent" : "bg-transparent hover:bg-transparent"}
                 onClick={() => setToolsOpen((open) => !open)}
                 disabled={!instanceId}
                 aria-expanded={toolsOpen}
@@ -375,23 +412,26 @@ function ModsWorkspace({
                 <Menu className="h-4 w-4" />
                 Tools
               </Button>
-              {toolsOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 top-11 z-40 w-56 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 shadow-xl"
-                >
+              <div
+                role="menu"
+                aria-hidden={!toolsOpen}
+                inert={!toolsOpen}
+                data-state={toolsOpen ? "open" : "closed"}
+                className="modly-tools-menu absolute right-0 top-11 z-40 w-56 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)]"
+              >
+                  <ToolMenuItem icon={Plus} label="Add Mods" onClick={handleAddMods} />
                   <ToolMenuItem
                     icon={RefreshCw}
-                    label={scanMutation.isPending ? "Scanning..." : "Scan Mods"}
-                    disabled={!instanceId || scanMutation.isPending}
-                    spinning={scanMutation.isPending}
+                    label={scanRunning ? "Scanning..." : "Scan Mods"}
+                    disabled={!instanceId || !!activeModChangeJob}
+                    spinning={scanRunning}
                     onClick={handleScan}
                   />
                   <ToolMenuItem
                     icon={ShieldCheck}
-                    label={integrityMutation.isPending ? "Auditing..." : "Security Audit"}
-                    disabled={!instanceId || integrityMutation.isPending || mods.length === 0}
-                    spinning={integrityMutation.isPending}
+                    label={auditRunning ? "Auditing..." : "Security Audit"}
+                    disabled={!instanceId || !!activeModChangeJob || mods.length === 0}
+                    spinning={auditRunning}
                     onClick={handleIntegrityAudit}
                   />
                   <ToolMenuItem
@@ -407,58 +447,64 @@ function ModsWorkspace({
                     onClick={handleOpenExportModsZip}
                   />
                   <ToolMenuItem icon={RefreshCw} label="Restore mod change" disabled={!instanceId} onClick={showBackups} />
-                </div>
-              )}
+              </div>
             </div>
           </>
         }
       />
       {linkedNotice && <p role="status" className="rounded-md border border-[var(--color-border)] p-3 text-sm">{linkedNotice}</p>}
+      {bulkToggleError && <p role="alert" className="text-sm text-[var(--color-destructive)]">{bulkToggleError}</p>}
 
       <CategoryManager
         instanceId={instanceId}
         onCategoryDeleted={handleCategoryDeleted}
       />
 
-      {showIntegrityAudit && (
-        <IntegrityAuditPanel
-          audit={visibleIntegrityAudit}
-          loading={integrityMutation.isPending}
-          onClose={() => setDismissedAuditAt(visibleIntegrityAudit?.auditedAt ?? "pending")}
-        />
-      )}
-
       <PageToolbar
         search={
-          <PageSearchBar
-            value={modSearch}
-            onChange={setModSearch}
-            placeholder="Search mods by name, file, version, category..."
-            activityLabel="mods"
-            activityContext={selectedInstance?.name}
-          />
-        }
-        filters={
-          <ModFilters
-            filters={filters}
-            onChange={setFilters}
-            categories={categories}
-            instanceId={instanceId}
-            onClear={clearSearchAndFilters}
-            showClear={hasActiveFilters || modSearch.trim().length > 0}
-          />
-        }
-      />
-
-      {selectedModIds.length > 0 && (
-        <div className="flex items-center justify-between rounded-md border border-[var(--color-border)] bg-[var(--color-muted)] px-3 py-2 text-sm">
-          <span>{selectedModIds.length} mod{selectedModIds.length === 1 ? "" : "s"} selected</span>
-          <div className="flex gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setSelectedModIds([])}>Clear selection</Button>
-            <Button size="sm" onClick={() => setBulkEditOpen(true)}>Bulk edit</Button>
+          <div className="flex min-w-[12rem] max-w-lg flex-1 items-center gap-2">
+            <PageSearchBar
+              value={modSearch}
+              onChange={setModSearch}
+              placeholder="Search mods by name, file, version, category..."
+              activityLabel="mods"
+              activityContext={selectedInstance?.name}
+            />
+            <ModFilters
+              filters={filters}
+              onChange={setFilters}
+              categories={categories}
+              instanceId={instanceId}
+              onClear={clearSearchAndFilters}
+              showClear={hasActiveFilters || modSearch.trim().length > 0}
+            />
           </div>
-        </div>
-      )}
+        }
+        filters={selectedModIds.length > 0 ? (
+          <>
+            <Tooltip content="Clear selection">
+              <Button variant="ghost" size="icon" className="h-11 w-11 bg-transparent text-[var(--color-muted-foreground)] hover:bg-transparent hover:text-[var(--color-primary)]" aria-label={`Clear selection of ${selectedModIds.length} mod${selectedModIds.length === 1 ? "" : "s"}`} onClick={() => setSelectedModIds([])}>
+                <span aria-hidden="true" className="relative inline-flex h-5 w-5">
+                  <ListX className="h-4 w-4" />
+                  <span className="absolute left-3 top-3 whitespace-nowrap font-mono text-[10px] font-semibold leading-none tracking-tight">{selectedModIds.length}</span>
+                </span>
+              </Button>
+            </Tooltip>
+            <Tooltip content={selectedHasDeletionMark ? "Clear mark" : "Mark to be deleted"}>
+              <Button variant="ghost" size="icon" className="h-11 w-11 bg-transparent text-[var(--color-muted-foreground)] hover:bg-transparent hover:text-[var(--color-primary)]" aria-label={selectedHasDeletionMark ? "Clear deletion mark from selected mods" : "Mark selected mods to be deleted"} disabled={deletionMarkMutation.isPending} onClick={() => instanceId && deletionMarkMutation.mutate({ instanceId, modIds: selectedModIds, marked: !selectedHasDeletionMark })}>{selectedHasDeletionMark ? <FlagOff aria-hidden="true" className="h-4 w-4" /> : <Flag aria-hidden="true" className="h-4 w-4" />}</Button>
+            </Tooltip>
+            <Tooltip content={enableSelected ? "Enable selected" : "Disable selected"}>
+              <Button variant="ghost" size="icon" className="h-11 w-11 bg-transparent text-[var(--color-muted-foreground)] hover:bg-transparent hover:text-[var(--color-primary)]" aria-label={`${enableSelected ? "Enable" : "Disable"} selected mods`} disabled={bulkToggleMutation.isPending} onClick={toggleSelectedMods}>{bulkToggleMutation.isPending ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : enableSelected ? <Eye aria-hidden="true" className="h-4 w-4" /> : <EyeOff aria-hidden="true" className="h-4 w-4" />}</Button>
+            </Tooltip>
+            <Tooltip content="Bulk edit">
+              <Button variant="ghost" size="icon" className="h-11 w-11 bg-transparent text-[var(--color-muted-foreground)] hover:bg-transparent hover:text-[var(--color-primary)]" aria-label="Bulk edit selected mods" onClick={() => setBulkEditOpen(true)}><Pencil aria-hidden="true" className="h-4 w-4" /></Button>
+            </Tooltip>
+            <Tooltip content="Delete selected">
+              <Button variant="ghost" size="icon" className="h-11 w-11 bg-transparent text-[var(--color-muted-foreground)] hover:bg-transparent hover:text-[var(--color-destructive)]" aria-label="Delete selected mods" disabled={deletionRunning} onClick={confirmDeleteSelectedMods}><Trash2 aria-hidden="true" className="h-4 w-4" /></Button>
+            </Tooltip>
+          </>
+        ) : undefined}
+      />
 
       <div
         className={`rounded-lg border-2 border-dashed p-2 transition-colors ${
@@ -481,9 +527,14 @@ function ModsWorkspace({
           Drop .jar files here
         </div>
         <ModTable
-          mods={filteredMods}
+          mods={pageMods}
           totalCount={mods.length}
-          loading={isLoading || scanMutation.isPending}
+          filteredCount={filteredMods.length}
+          page={currentPage}
+          pageSize={modsPageSize}
+          pageCount={pageCount}
+          onPageChange={setPage}
+          loading={isLoading}
           onEdit={setEditingMod}
           onToggle={(modId, enabled) => {
             if (instanceId) {
@@ -491,7 +542,9 @@ function ModsWorkspace({
             }
           }}
           onDelete={confirmDeleteMod}
-          onReplace={replaceMod}
+          deleting={deletionRunning}
+          onCopy={copyMod}
+          copyDisabled={instances.length < 2}
           selectedModIds={selectedModIds}
           onSelectionChange={(modId, selected) => {
             setSelectedModIds((current) =>
@@ -499,7 +552,7 @@ function ModsWorkspace({
             );
           }}
           onSelectAll={(selected) => {
-            const visibleIds = filteredMods.map((mod) => mod.id);
+            const visibleIds = pageMods.map((mod) => mod.id);
             setSelectedModIds((current) =>
               selected
                 ? [...new Set([...current, ...visibleIds])]
@@ -509,7 +562,37 @@ function ModsWorkspace({
         />
       </div>
 
-      {changeRequests.length > 0 && <ChangePlanDialog requests={changeRequests} instance={selectedInstance} onClose={() => setChangeRequests([])} onApplied={() => { void queryClient.invalidateQueries(); }} />}
+      {changeRequests.length > 0 && <ChangePlanDialog requests={changeRequests} instance={selectedInstance} mods={mods} onClose={() => setChangeRequests([])} onApplied={() => { void queryClient.invalidateQueries(); }} />}
+      <Dialog open={copySource !== null} onOpenChange={(open) => { if (!open) setCopySource(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Copy mod to instance</DialogTitle>
+            <DialogDescription>{copySource?.metadata?.name ?? copySource?.fileName} stays in this instance.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <label htmlFor="copy-mod-destination" className="text-sm font-medium">Destination instance</label>
+            <ThemedSelect
+              id="copy-mod-destination"
+              className="w-full"
+              value={copyDestinationId}
+              onValueChange={setCopyDestinationId}
+              options={[{ value: "", label: "Select instance" }, ...instances.filter((instance) => instance.id !== copySource?.instanceId).map((instance) => ({ value: instance.id, label: instance.name }))]}
+            />
+          </div>
+          {copySource && !copySource.enabled && <p className="text-sm text-[var(--color-muted-foreground)]">The copy will be enabled in the destination.</p>}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setCopySource(null)}>Cancel</Button>
+            <Button disabled={!copyDestinationId} onClick={reviewCopy}><Copy className="h-4 w-4" />Review copy</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      {copyReview && <ChangePlanDialog
+        requests={copyRequests}
+        instance={copyReview.destination}
+        copyDestinationName={copyReview.destination.name}
+        copySourceDisabled={!copyReview.mod.enabled}
+        onClose={() => setCopyReview(null)}
+      />}
       <Dialog open={backupsOpen} onOpenChange={(open) => { setBackupsOpen(open); if (!open) setRestoreTarget(null); }}>
         <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>Restore mod change</DialogTitle><DialogDescription>Review applied changes and interrupted operations before restoring files and metadata.</DialogDescription></DialogHeader>
@@ -527,15 +610,9 @@ function ModsWorkspace({
         open={editingMod !== null}
         onOpenChange={(open) => !open && setEditingMod(null)}
         saving={updateMetaMutation.isPending}
-        resetting={resetMetaMutation.isPending}
         onSave={(input) => {
           updateMetaMutation.mutate(input, {
             onSuccess: () => setEditingMod(null),
-          });
-        }}
-        onReset={(modId) => {
-          resetMetaMutation.mutate(modId, {
-            onSuccess: (updated) => setEditingMod(updated),
           });
         }}
       />
@@ -591,7 +668,7 @@ function ToolMenuItem({
       role="menuitem"
       disabled={disabled}
       onClick={onClick}
-      className="flex w-full items-center gap-2 rounded-sm px-3 py-2 text-left text-sm text-[var(--color-foreground)] hover:bg-[var(--color-muted)] disabled:pointer-events-none disabled:opacity-50"
+      className="flex min-h-11 w-full items-center gap-2 rounded-sm px-3 py-2 text-left text-sm text-[var(--color-foreground)] hover:text-[var(--color-primary)] focus-visible:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-ring)] disabled:pointer-events-none disabled:opacity-50"
     >
       <Icon className={`h-4 w-4 ${spinning ? "animate-spin" : ""}`} />
       {label}
@@ -599,88 +676,8 @@ function ToolMenuItem({
   );
 }
 
-function IntegrityAuditPanel({
-  audit,
-  loading,
-  onClose,
-}: {
-  audit: ModIntegrityAudit | null;
-  loading: boolean;
-  onClose: () => void;
-}) {
-  const reports = audit?.reports ?? [];
-  const corrupted = reports.filter((report) => !report.healthy);
-  const statusClean = !audit || audit.status === "clean";
-
-  return (
-    <Card>
-      <CardContent className="space-y-4 p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            {statusClean ? (
-              <CheckCircle2 className="mt-0.5 h-5 w-5 text-[var(--color-accent)]" />
-            ) : (
-              <AlertTriangle className="mt-0.5 h-5 w-5 text-yellow-400" />
-            )}
-            <div>
-              <h3 className="font-semibold">Security Audit</h3>
-              <p className="text-sm text-[var(--color-muted-foreground)]">
-                {loading
-                  ? "Checking mod archives..."
-                  : statusClean
-                    ? `Last audited ${formatAuditDate(audit?.auditedAt)} - checked ${audit?.totalMods ?? reports.length} mod${(audit?.totalMods ?? reports.length) === 1 ? "" : "s"} with no corrupted archives found.`
-                    : `Last audited ${formatAuditDate(audit?.auditedAt)} - ${audit?.corruptedMods ?? corrupted.length} of ${audit?.totalMods ?? reports.length} mod${(audit?.totalMods ?? reports.length) === 1 ? "" : "s"} failed.`}
-              </p>
-            </div>
-          </div>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close audit results">
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
-
-        {corrupted.length > 0 && (
-          <div className="max-h-56 overflow-auto rounded-md border border-[var(--color-border)]">
-            {corrupted.map((report) => (
-              <div
-                key={`${report.modId}-${report.status}`}
-                className="grid gap-2 border-b border-[var(--color-border)] p-3 last:border-b-0 sm:grid-cols-[1fr_auto]"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">{report.fileName}</p>
-                  <p className="mt-1 break-all text-xs text-[var(--color-muted-foreground)]">
-                    {report.message}
-                  </p>
-                </div>
-                <Badge variant="warning" className="h-fit justify-self-start sm:justify-self-end">
-                  {formatIntegrityStatus(report.status)}
-                </Badge>
-              </div>
-            ))}
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function formatIntegrityStatus(status: ModIntegrityReport["status"]) {
-  const labels: Record<ModIntegrityReport["status"], string> = {
-    ok: "OK",
-    missing: "Missing",
-    unreadable: "Unreadable",
-    invalidArchive: "Invalid archive",
-    emptyArchive: "Empty archive",
-    corruptEntry: "Corrupt entry",
-  };
-  return labels[status];
-}
-
-function formatAuditDate(value?: string) {
-  if (!value) return "just now";
+function formatAuditDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
+  return `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, "0")}/${String(date.getDate()).padStart(2, "0")}`;
 }

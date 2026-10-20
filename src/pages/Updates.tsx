@@ -24,6 +24,7 @@ import {
 import { PlatformLinkButton } from "@/components/ui/platform-link-button";
 import { Progress } from "@/components/ui/progress";
 import { TableSkeleton } from "@/components/ui/skeleton";
+import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
 import { useInstances } from "@/hooks/useInstances";
 import { ChangePlanDialog } from "@/components/mods/ChangePlanDialog";
 import {
@@ -31,6 +32,7 @@ import {
 } from "@/hooks/useUpdates";
 import { api } from "@/lib/api";
 import { useAppStore } from "@/store/app";
+import { useModUpdateJob } from "@/store/mod-update-job";
 import type {
   UpdateCandidate,
   UpdateItemType,
@@ -56,6 +58,9 @@ export function UpdatesPage() {
   const { selectedInstanceId, setSelectedInstance } = useAppStore();
   const instanceId = selectedInstanceId ?? instances[0]?.id ?? null;
   const selectedInstance = instances.find((instance) => instance.id === instanceId) ?? null;
+  const updateJobInstanceId = useModUpdateJob((job) => job.instanceId);
+  const updateJobUpdatedRows = useModUpdateJob((job) => job.updatedRows);
+  const updateRunning = useModUpdateJob((job) => job.status === "running" && job.instanceId === instanceId);
   const confirmMatch = useConfirmUpdateMatch();
   const cancelCheckRef = useRef(false);
 
@@ -125,7 +130,8 @@ export function UpdatesPage() {
       .latest(instanceId)
       .then((saved) => {
         if (!mounted || !saved) return;
-        setRows(saved.rows);
+        const job = useModUpdateJob.getState();
+        setRows(job.instanceId === instanceId ? mergeUpdatedRows(saved.rows, job.updatedRows) : saved.rows);
         setLastCheckedAt(saved.checkedAt);
         setChecked(true);
       })
@@ -142,6 +148,11 @@ export function UpdatesPage() {
       mounted = false;
     };
   }, [instanceId]);
+
+  useEffect(() => {
+    if (updateJobInstanceId !== instanceId || updateJobUpdatedRows.length === 0) return;
+    setRows((current) => mergeUpdatedRows(current, updateJobUpdatedRows));
+  }, [instanceId, updateJobInstanceId, updateJobUpdatedRows]);
 
   useEffect(() => {
     if (!linkedPath || loadingSavedCheck) return;
@@ -177,7 +188,7 @@ export function UpdatesPage() {
   }, [linkedPath, linkedCrash, instanceId, loadingSavedCheck, rows, setSearchParams]);
 
   const handleCheck = async () => {
-    if (!instanceId || checkProgress.active) return;
+    if (!instanceId || checkProgress.active || updateRunning) return;
 
     setLinkedNotice(null);
     cancelCheckRef.current = false;
@@ -226,6 +237,7 @@ export function UpdatesPage() {
 
     if (!cancelCheckRef.current) {
       const saved = await api.updates.saveCheck(instanceId, nextRows);
+      useModUpdateJob.setState({ updatedRows: [] });
       setRows(saved.rows);
       setLastCheckedAt(saved.checkedAt);
       setChecked(true);
@@ -282,6 +294,17 @@ export function UpdatesPage() {
     });
   };
 
+  const toggleAllVisible = (checked: boolean) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      filteredRows.filter(canReplaceArtifact).forEach((row) => {
+        if (checked) next.add(row.itemId);
+        else next.delete(row.itemId);
+      });
+      return next;
+    });
+  };
+
   return (
     <div className="flex flex-col gap-5">
       <PageShell
@@ -303,7 +326,7 @@ export function UpdatesPage() {
             />
             <Button
               variant="outline"
-              disabled={!selectedInstance || checkProgress.active}
+              disabled={!selectedInstance || checkProgress.active || updateRunning}
               onClick={handleCheck}
             >
               <RefreshCw className={`h-4 w-4 ${checkProgress.active ? "animate-spin" : ""}`} />
@@ -311,7 +334,7 @@ export function UpdatesPage() {
             </Button>
             {selectedRows.length > 0 && (
               <Button
-                disabled={checkProgress.active}
+                disabled={checkProgress.active || updateRunning}
                 onClick={() => handleUpdateRows(selectedRows)}
               >
                 <Download className="h-4 w-4" />
@@ -361,8 +384,9 @@ export function UpdatesPage() {
         loading={loadingSavedCheck}
         checked={checked}
         selectedIds={selectedIds}
-        busy={checkProgress.active}
+        busy={checkProgress.active || updateRunning}
         onToggle={toggleSelected}
+        onToggleAll={toggleAllVisible}
         onConfirm={handleConfirm}
         onOpenDetails={setActiveRow}
       />
@@ -373,9 +397,7 @@ export function UpdatesPage() {
         onConfirm={handleConfirm}
         onUpdate={(row) => handleUpdateRows([row])}
       />
-      {changeRequests.length > 0 && <ChangePlanDialog requests={changeRequests} instance={selectedInstance} onClose={() => { setChangeRequests([]); setSelectedIds(new Set()); setActiveRow(null); }} onApplied={() => {
-        if (instanceId) void api.updates.listTargets(instanceId).then((targets) => Promise.all(targets.map((target) => api.updates.checkTarget({ instanceId, itemId: target.itemId })))).then((fresh) => api.updates.saveCheck(instanceId, fresh)).then((saved) => { setRows(saved.rows); setLastCheckedAt(saved.checkedAt); }).catch((error) => setRunError(String(error)));
-      }} />}
+      {changeRequests.length > 0 && <ChangePlanDialog requests={changeRequests} updateRows={rows} instance={selectedInstance} onClose={() => { setChangeRequests([]); setSelectedIds(new Set()); setActiveRow(null); }} />}
 
       <ProgressOverlay
         open={checkProgress.active}
@@ -399,6 +421,7 @@ function UpdatesTable({
   selectedIds,
   busy,
   onToggle,
+  onToggleAll,
   onConfirm,
   onOpenDetails,
 }: {
@@ -408,9 +431,14 @@ function UpdatesTable({
   selectedIds: Set<string>;
   busy: boolean;
   onToggle: (row: UpdateRow, checked: boolean) => void;
+  onToggleAll: (checked: boolean) => void;
   onConfirm: (row: UpdateRow, candidate: UpdateCandidate) => void;
   onOpenDetails: (row: UpdateRow) => void;
 }) {
+  const selectableRows = rows.filter(canReplaceArtifact);
+  const selectedVisibleCount = selectableRows.filter((row) => selectedIds.has(row.itemId)).length;
+  const selectionState = selectedVisibleCount === 0 ? "empty" : selectedVisibleCount === selectableRows.length ? "checked" : "partial";
+
   if (loading) {
     return <TableSkeleton columns={5} />;
   }
@@ -429,7 +457,14 @@ function UpdatesTable({
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-[var(--color-border)] bg-[var(--color-muted)]">
-            <th className="w-10 px-4 py-3 text-left font-medium" />
+            <th className="w-12 px-1 py-1 text-left font-medium">
+              <SelectionCheckbox
+                state={selectionState}
+                aria-label="Select all available updates shown"
+                disabled={selectableRows.length === 0 || busy}
+                onClick={() => onToggleAll(selectionState !== "checked")}
+              />
+            </th>
             <th className="px-4 py-3 text-left font-medium">Content</th>
             <th className="px-4 py-3 text-left font-medium">Version</th>
             <th className="px-4 py-3 text-left font-medium">Status</th>
@@ -442,16 +477,15 @@ function UpdatesTable({
             return (
               <tr
                 key={`${row.itemType}-${row.itemId}`}
-                className="cursor-pointer border-b border-[var(--color-border)]/50 hover:bg-[var(--color-muted)]/50"
+                className={`cursor-pointer border-b border-[var(--color-border)]/50 ${selectedIds.has(row.itemId) ? "bg-[var(--color-primary)]/10 hover:bg-[var(--color-primary)]/15" : "hover:bg-[var(--color-muted)]/50"}`}
                 onClick={() => onOpenDetails(row)}
               >
-                <td className="px-4 py-3 align-top" onClick={(event) => event.stopPropagation()}>
-                  <input
-                    type="checkbox"
+                <td className="px-1 py-1 align-middle" onClick={(event) => event.stopPropagation()}>
+                  <SelectionCheckbox
+                    state={selectedIds.has(row.itemId) ? "checked" : "empty"}
                     aria-label={`Select ${row.fileName}`}
-                    checked={selectedIds.has(row.itemId)}
                     disabled={!selectable || busy}
-                    onChange={(event) => onToggle(row, event.target.checked)}
+                    onClick={() => onToggle(row, !selectedIds.has(row.itemId))}
                   />
                 </td>
                 <td className="px-4 py-3 align-top">
@@ -699,6 +733,11 @@ function formatStatus(value: UpdateStatus) {
     error: "Error",
   };
   return labels[value];
+}
+
+function mergeUpdatedRows(rows: UpdateRow[], updatedRows: UpdateRow[]) {
+  const updatedById = new Map(updatedRows.map((row) => [row.itemId, row]));
+  return rows.map((row) => updatedById.get(row.itemId) ?? row);
 }
 
 function canReplaceArtifact(row: UpdateRow) {

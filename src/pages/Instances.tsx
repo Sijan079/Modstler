@@ -23,6 +23,7 @@ import {
 import { useCategories } from "@/hooks/useCategories";
 import { useMods } from "@/hooks/useMods";
 import { useAppStore, filterInstances } from "@/store/app";
+import { startModAuditJob } from "@/store/mod-audit-job";
 import { useConfigsStore } from "@/store/configsStore";
 import { api } from "@/lib/api";
 import { buildExportDefaultPath } from "@/lib/export-paths";
@@ -162,10 +163,6 @@ export function InstancesPage() {
         setConfigTree(configResult.value);
       }
 
-      if (auditAfterScan && modsResult.status === "fulfilled") {
-        await api.mods.checkIntegrity(instance.id);
-      }
-
       await Promise.allSettled([
         ...SHARED_INSTANCE_QUERY_KEYS.map((queryKey) =>
           queryClient.invalidateQueries({ queryKey })
@@ -202,6 +199,10 @@ export function InstancesPage() {
           queryFn: () => api.packs.list(instance.id, "datapack"),
         }),
       ]);
+
+      if (auditAfterScan && modsResult.status === "fulfilled") {
+        startModAuditJob(instance.id, queryClient);
+      }
 
       if (failures.length > 0) {
         setPreload({
@@ -240,10 +241,6 @@ export function InstancesPage() {
 
     if (configResult.status === "fulfilled") {
       setConfigTree(configResult.value);
-    }
-
-    if (auditAfterScan && modsResult.status === "fulfilled") {
-      await api.mods.checkIntegrity(instance.id);
     }
 
     const failures = [
@@ -291,6 +288,10 @@ export function InstancesPage() {
         queryFn: () => api.packs.list(instance.id, "datapack"),
       }),
     ]);
+
+    if (auditAfterScan && modsResult.status === "fulfilled") {
+      startModAuditJob(instance.id, queryClient);
+    }
 
     if (failures.length > 0) {
       throw new Error(

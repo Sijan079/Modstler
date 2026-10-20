@@ -549,6 +549,7 @@ mod tests {
             file_path: format!("C:\\mods\\{file_name}"),
             installed_at: "now".to_string(),
             enabled,
+            to_be_deleted: false,
             hash_sha256: None,
             source_url: None,
             metadata: Some(ModMetadata {
@@ -571,6 +572,7 @@ mod tests {
                     id: format!("{name}-id"),
                     instance_id: instance_id.to_string(),
                     name: (*name).to_string(),
+                    color: None,
                 })
                 .collect(),
             related_mods: vec![],

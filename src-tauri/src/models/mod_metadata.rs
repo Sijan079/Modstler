@@ -11,6 +11,8 @@ pub struct ModFile {
     pub file_path: String,
     pub installed_at: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub to_be_deleted: bool,
     pub hash_sha256: Option<String>,
     pub source_url: Option<String>,
     pub metadata: Option<ModMetadata>,

@@ -35,6 +35,16 @@ pub async fn create_category(input: CreateCategoryInput) -> Result<InstanceCateg
 }
 
 #[command]
+pub async fn update_category_color(category_id: String, color: String) -> Result<(), String> {
+    with_state(|state| {
+        state
+            .db
+            .update_category_color(&category_id, &color)
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[command]
 pub async fn delete_category(input: DeleteCategoryInput) -> Result<(), String> {
     with_state(|state| {
         let category = state

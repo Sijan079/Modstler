@@ -25,18 +25,8 @@ export function useScanMods() {
     onSuccess: (_, instanceId) => {
       qc.invalidateQueries({ queryKey: ["mods", instanceId] });
       qc.invalidateQueries({ queryKey: ["instance-relationship-graph", instanceId] });
+      qc.invalidateQueries({ queryKey: ["mod-info-relationships", instanceId] });
       qc.invalidateQueries({ queryKey: ["instances"] });
-    },
-  });
-}
-
-export function useCheckModIntegrity() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (instanceId: string) => api.mods.checkIntegrity(instanceId),
-    onSuccess: (_, instanceId) => {
-      qc.invalidateQueries({ queryKey: ["mod-integrity-audit", instanceId] });
-      qc.invalidateQueries({ queryKey: ["logs"] });
     },
   });
 }
@@ -64,6 +54,15 @@ export function useToggleMod() {
     onSuccess: (_, { instanceId }) => {
       qc.invalidateQueries({ queryKey: ["mods", instanceId] });
     },
+  });
+}
+
+export function useSetModsToBeDeleted() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ instanceId, modIds, marked }: { instanceId: string; modIds: string[]; marked: boolean }) =>
+      api.mods.setDeletionMark(instanceId, modIds, marked),
+    onSuccess: (_, { instanceId }) => qc.invalidateQueries({ queryKey: ["mods", instanceId] }),
   });
 }
 
@@ -138,6 +137,7 @@ export function useUpdateModMetadata() {
       qc.invalidateQueries({ queryKey: ["mods", mod.instanceId] });
       qc.invalidateQueries({ queryKey: ["instance-relationship-graph", mod.instanceId] });
       qc.invalidateQueries({ queryKey: ["mod-relationships", mod.id] });
+      qc.invalidateQueries({ queryKey: ["mod-info-relationships", mod.instanceId] });
       qc.invalidateQueries({ queryKey: ["instances"] });
       qc.invalidateQueries({ queryKey: ["categories", mod.instanceId] });
     },
@@ -151,6 +151,7 @@ export function useBulkUpdateModMetadata() {
     onSuccess: (_mods, input) => {
       qc.invalidateQueries({ queryKey: ["mods", input.instanceId] });
       qc.invalidateQueries({ queryKey: ["instance-relationship-graph", input.instanceId] });
+      qc.invalidateQueries({ queryKey: ["mod-info-relationships", input.instanceId] });
       qc.invalidateQueries({ queryKey: ["instances"] });
       qc.invalidateQueries({ queryKey: ["categories", input.instanceId] });
     },

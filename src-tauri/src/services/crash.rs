@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::models::change_plan::ChangeBackup;
 use crate::models::crash::{CrashAnalysis, CrashCandidate, CrashEnvironmentEntry};
 use crate::models::instance::Instance;
+use crate::models::mod_metadata::LoaderKind;
 use crate::models::pack_truth::{PackTruth, RelationshipResolution};
 use crate::services::change_plan::list_change_history;
 use crate::services::pack_truth::scan_pack_truth;
@@ -103,6 +104,7 @@ pub fn snapshot_current(state: &AppState, instance_id: &str, key: &str) -> Resul
         instance_id,
         &Path::new(&instance.game_dir).join("mods"),
         &mods,
+        LoaderKind::from_str(instance.loader.as_str()),
     )?;
     Ok(fingerprint(&report, &saved.source_path, &instance, &history, &truth)? == key)
 }
@@ -669,7 +671,7 @@ mod tests {
         fs::write(&report_path, b"Caused by: java.lang.IllegalStateException").unwrap();
         let report = read_report(&report_path).unwrap();
         let source_path = report_path.to_string_lossy().to_string();
-        let truth = scan_pack_truth(&instance.id, &mods, &[]).unwrap();
+        let truth = scan_pack_truth(&instance.id, &mods, &[], LoaderKind::Unknown).unwrap();
         let key = fingerprint(&report, &source_path, &instance, &[], &truth).unwrap();
         state
             .db

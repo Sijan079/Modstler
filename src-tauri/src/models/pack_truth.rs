@@ -1,9 +1,9 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::category::InstanceCategory;
 use super::mod_metadata::{ModMetadata, ModSide, UpdateModRelationshipInput};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackTruth {
     pub instance_id: String,
@@ -11,7 +11,7 @@ pub struct PackTruth {
     pub relationships: Vec<DeclaredRelationship>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObservedMod {
     pub file_name: String,
@@ -27,7 +27,7 @@ pub struct ObservedMod {
     pub user_annotation: Option<UserAnnotation>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ParseStatus {
     Parsed,
@@ -35,7 +35,7 @@ pub enum ParseStatus {
     ParseFailed,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderEnrichment {
     pub provider: String,
@@ -45,7 +45,7 @@ pub struct ProviderEnrichment {
     pub version_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserAnnotation {
     pub metadata: Option<ModMetadata>,
@@ -53,7 +53,7 @@ pub struct UserAnnotation {
     pub relationships: Vec<UpdateModRelationshipInput>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeclaredRelationship {
     pub source_file_path: String,
@@ -66,7 +66,7 @@ pub struct DeclaredRelationship {
     pub resolution: RelationshipResolution,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum RelationshipResolution {
     Installed,

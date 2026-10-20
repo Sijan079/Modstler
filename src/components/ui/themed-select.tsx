@@ -15,8 +15,10 @@ interface ThemedSelectProps {
   options: ThemedSelectOption[];
   onValueChange: (value: string) => void;
   placeholder?: string;
+  mutedPlaceholder?: boolean;
   disabled?: boolean;
   className?: string;
+  appearance?: "default" | "heading";
   "aria-label"?: string;
 }
 
@@ -27,11 +29,14 @@ export function ThemedSelect({
   options,
   onValueChange,
   placeholder = "Select an option",
+  mutedPlaceholder = false,
   disabled = false,
   className,
+  appearance = "default",
   "aria-label": ariaLabel,
 }: ThemedSelectProps) {
-  const label = options.find((option) => option.value === value)?.label ?? placeholder;
+  const selectedOption = options.find((option) => option.value === value);
+  const label = selectedOption?.label ?? placeholder;
 
   return (
     <DropdownMenu.Root modal={false}>
@@ -42,19 +47,21 @@ export function ThemedSelect({
           disabled={disabled}
           aria-label={ariaLabel}
           className={cn(
-            "group flex h-9 min-w-0 items-center justify-between gap-2 rounded-md border border-[var(--color-input)] bg-[var(--color-muted)] px-3 text-left text-sm text-[var(--color-foreground)] shadow-sm transition-colors hover:border-[color-mix(in_srgb,var(--color-primary)_50%,var(--color-input))] hover:bg-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] disabled:cursor-not-allowed disabled:opacity-50",
+            appearance === "heading"
+              ? "group flex min-h-11 max-w-full min-w-0 items-center gap-2 rounded-md bg-transparent p-0 text-left text-2xl font-bold tracking-tight text-[var(--color-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+              : "group flex h-9 min-w-0 items-center justify-between gap-2 rounded-md border border-[var(--color-input)] bg-[var(--color-muted)] px-3 text-left text-sm text-[var(--color-foreground)] shadow-sm transition-colors hover:border-[color-mix(in_srgb,var(--color-primary)_50%,var(--color-input))] hover:bg-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] disabled:cursor-not-allowed disabled:opacity-50",
             className,
           )}
         >
-          <span className="min-w-0 truncate">{label}</span>
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--color-muted-foreground)] transition-transform group-data-[state=open]:rotate-180" />
+          <span className={cn("min-w-0 truncate", !selectedOption && mutedPlaceholder && "text-[var(--color-muted-foreground)]")}>{label}</span>
+          <ChevronDown className={cn("shrink-0 text-[var(--color-muted-foreground)] transition-transform motion-reduce:transition-none group-data-[state=open]:rotate-180", appearance === "heading" ? "h-5 w-5" : "h-3.5 w-3.5")} />
         </button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           align="start"
           sideOffset={6}
-          className="z-50 max-h-72 min-w-[var(--radix-dropdown-menu-trigger-width)] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 shadow-xl shadow-black/35 outline-none"
+          className={cn("modly-dropdown-motion z-50 max-h-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 outline-none", appearance === "heading" ? "min-w-[max(12rem,var(--radix-dropdown-menu-trigger-width))] ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)]" : "min-w-[var(--radix-dropdown-menu-trigger-width)] shadow-xl shadow-black/35")}
         >
           <DropdownMenu.RadioGroup value={value} onValueChange={onValueChange}>
             {options.map((option) => (
@@ -62,7 +69,7 @@ export function ThemedSelect({
                 key={option.value}
                 value={option.value}
                 disabled={option.disabled}
-                className="relative flex min-h-8 cursor-pointer select-none items-center rounded px-8 py-1.5 text-sm text-[var(--color-secondary-foreground)] outline-none transition-colors data-[highlighted]:bg-[var(--color-primary)]/15 data-[highlighted]:text-[var(--color-foreground)] data-[state=checked]:bg-[var(--color-primary)]/10 data-[state=checked]:text-[var(--color-foreground)] data-[disabled]:pointer-events-none data-[disabled]:opacity-40"
+                className={cn("relative flex cursor-pointer select-none items-center rounded px-8 py-1.5 text-sm outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-40", appearance === "heading" ? "min-h-11 text-[var(--color-foreground)] data-[highlighted]:text-[var(--color-primary)] data-[state=checked]:text-[var(--color-primary)]" : "min-h-8 text-[var(--color-secondary-foreground)] data-[highlighted]:bg-[var(--color-primary)]/15 data-[highlighted]:text-[var(--color-foreground)] data-[state=checked]:bg-[var(--color-primary)]/10 data-[state=checked]:text-[var(--color-foreground)]")}
               >
                 <DropdownMenu.ItemIndicator className="absolute left-2.5 inline-flex h-4 w-4 items-center justify-center text-[var(--color-primary)]">
                   <Check className="h-3.5 w-3.5" />

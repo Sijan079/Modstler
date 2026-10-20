@@ -27,6 +27,7 @@ export interface InstanceCategory {
   id: string;
   instanceId: string;
   name: string;
+  color: string | null;
 }
 
 export interface ModFile {
@@ -36,6 +37,7 @@ export interface ModFile {
   filePath: string;
   installedAt: string;
   enabled: boolean;
+  toBeDeleted: boolean;
   hashSha256: string | null;
   sourceUrl: string | null;
   metadata: ModMetadata | null;
@@ -122,6 +124,7 @@ export interface ModMetadata {
 export interface CreateCategoryInput {
   instanceId: string;
   name: string;
+  color?: string;
 }
 
 export type DeleteCategoryMode = "clear" | "recategorize";

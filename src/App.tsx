@@ -18,6 +18,7 @@ const SettingsPage = lazy(() => import("@/pages/Settings").then(({ SettingsPage 
 const ConfigsPage = lazy(() => import("@/pages/ConfigsPage"));
 const LogsPage = lazy(() => import("@/pages/Logs").then(({ LogsPage }) => ({ default: LogsPage })));
 const ScoutPage = lazy(() => import("@/pages/Scout").then(({ ScoutPage }) => ({ default: ScoutPage })));
+const WorkersPage = lazy(() => import("@/pages/Workers").then(({ WorkersPage }) => ({ default: WorkersPage })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -45,6 +46,7 @@ export default function App() {
               <Route path="/resource-packs" element={<ModuleRoute name="Resource Packs"><ResourcePacksPage /></ModuleRoute>} />
               <Route path="/updates" element={<ModuleRoute name="Updates"><UpdatesPage /></ModuleRoute>} />
               <Route path="/settings" element={<ModuleRoute name="Settings"><SettingsPage /></ModuleRoute>} />
+              <Route path="/workers" element={<ModuleRoute name="Workers"><WorkersPage /></ModuleRoute>} />
               <Route path="/logs" element={<ModuleRoute name="Logs"><LogsPage /></ModuleRoute>} />
               <Route path="/configs" element={<ModuleRoute name="Configs"><ConfigsPage /></ModuleRoute>} />
             </Route>

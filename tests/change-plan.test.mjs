@@ -37,3 +37,10 @@ test("updating a library reports dependent version break", () => {
   const change = plan("update", "mods/library.jar", "mods/library.jar", candidate);
   assert.ok(changeFindings(change, instance).some((finding) => finding.code === "dependencyVersion"));
 });
+
+test("same-filename update does not report an unchanged compatibility warning", () => {
+  const change = plan("update", "mods/app.jar", "mods/app.jar", { ...base.mods[0].observed });
+  change.truth.mods[0].observed.loader = "forge";
+  change.candidate.loader = "forge";
+  assert.ok(!changeFindings(change, instance).some((finding) => finding.code === "loaderMismatch"));
+});

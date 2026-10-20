@@ -6,6 +6,76 @@ use crate::services::hash_service::hash_file;
 use crate::state::with_state;
 
 #[command]
+pub async fn get_default_browser() -> String {
+    #[cfg(target_os = "windows")]
+    let browser_id = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+            "/v",
+            "ProgId",
+        ])
+        .output()
+        .ok()
+        .and_then(|output| {
+            String::from_utf8(output.stdout)
+                .ok()?
+                .lines()
+                .find_map(|line| line.split_once("REG_SZ").map(|(_, value)| value.trim().to_owned()))
+        })
+        .unwrap_or_default();
+
+    #[cfg(target_os = "macos")]
+    let browser_id = std::process::Command::new("defaults")
+        .args(["read", "com.apple.LaunchServices/com.apple.launchservices.secure", "LSHandlers"])
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|handlers| {
+            handlers.split('{').find_map(|entry| {
+                if entry.contains("LSHandlerURLScheme = https;") {
+                    entry.lines().find_map(|line| {
+                        line.split_once("LSHandlerRoleAll =")
+                            .map(|(_, value)| value.trim().trim_end_matches(';').to_owned())
+                    })
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or_default();
+
+    #[cfg(target_os = "linux")]
+    let browser_id = std::process::Command::new("xdg-settings")
+        .args(["get", "default-web-browser"])
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .unwrap_or_default();
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let browser_id = String::new();
+
+    let browser_id = browser_id.to_ascii_lowercase();
+    if browser_id.contains("brave") {
+        "brave"
+    } else if browser_id.contains("opera") {
+        "opera"
+    } else if browser_id.contains("firefox") {
+        "firefox"
+    } else if browser_id.contains("chrome") {
+        "chrome"
+    } else if browser_id.contains("edge") {
+        "edge"
+    } else if browser_id.contains("safari") {
+        "safari"
+    } else {
+        "unknown"
+    }
+    .to_owned()
+}
+
+#[command]
 pub async fn open_in_explorer(path: String) -> Result<(), String> {
     let path = Path::new(&path);
     let target = if path.is_file() {

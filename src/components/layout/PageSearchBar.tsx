@@ -48,7 +48,7 @@ export function PageSearchBar({
 
   return (
     <div className={`relative min-w-0 flex-1 sm:max-w-md ${className ?? ""}`}>
-      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-muted-foreground)]" />
+      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white" />
       <Input
         placeholder={placeholder}
         className="h-9 pl-9"

@@ -59,6 +59,6 @@ export function changeFindings(plan: ChangePlan, instance: Pick<Instance, "loade
   const after = analyzePackHealth(proposedTruth(plan), instance, null).findings;
   const old = new Set(before.map((finding) => `${finding.code}:${finding.title}:${finding.detail}`));
   return after.filter((finding) =>
-    (plan.newFilePath !== null && finding.filePaths.includes(plan.newFilePath)) ||
+    (plan.newFilePath !== null && plan.newFilePath !== plan.oldFilePath && finding.filePaths.includes(plan.newFilePath)) ||
     !old.has(`${finding.code}:${finding.title}:${finding.detail}`));
 }

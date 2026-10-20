@@ -59,8 +59,14 @@ export const api = {
   },
   changes: {
     preview: (request: ChangeRequest) => invoke<ChangePlan>("preview_mod_change", { request }),
+    previewBulkRemovals: (requests: ChangeRequest[]) => invoke<{ fingerprint: string; items: Array<{ oldFilePath: string; directDependents: string[]; transitiveDependents: string[][] }> }>("preview_bulk_mod_removals", { requests }),
     apply: (planId: string) => invoke<ChangeApplyResult>("apply_mod_change", { planId }),
+    applyBulkRemovals: (batchId: string, requests: ChangeRequest[], reviewedFingerprint: string) => invoke<[number, boolean]>("apply_bulk_mod_removals", { batchId, requests, reviewedFingerprint }),
+    cancelBulkRemovals: (batchId: string) => invoke<void>("cancel_bulk_mod_removals", { batchId }),
     discard: (planId: string) => invoke<void>("discard_mod_change_plan", { planId }),
+    prefetch: (url: string, expectedSha256: string | null, batchId: string, modName: string, position: number, attempt: number) =>
+      invoke<string>("prefetch_mod_update", { url, expectedSha256, batchId, modName, position, attempt }),
+    discardPrefetch: (path: string) => invoke<void>("discard_prefetched_mod_update", { path }),
     backups: (instanceId: string) => invoke<ChangeBackup[]>("list_mod_change_backups", { instanceId }),
     restore: (instanceId: string, backupId: string) => invoke<ChangeRestoreResult>("restore_mod_change", { instanceId, backupId }),
   },
@@ -115,22 +121,26 @@ export const api = {
       invoke<ModFile[]>("list_mods", { instanceId }),
     listSuggestions: (instanceId: string) =>
       invoke<ModSuggestion[]>("list_mod_suggestions", { instanceId }),
-    scan: (instanceId: string) =>
-      invoke<ModFile[]>("scan_instance_mods", { instanceId }),
+    scan: (instanceId: string, jobId?: string) =>
+      invoke<ModFile[]>("scan_instance_mods", { instanceId, jobId }),
+    cancelScan: (jobId: string) => invoke<void>("cancel_mod_scan", { jobId }),
     truth: (instanceId: string) =>
       invoke<PackTruth>("get_pack_truth", { instanceId }),
     healthIntegrity: (instanceId: string) =>
       invoke<PackArchiveIssue[]>("get_pack_health_integrity", { instanceId }),
     truthRelationships: (instanceId: string, filePath: string) =>
       invoke<ModTruthRelationships>("get_mod_truth_relationships", { instanceId, filePath }),
-    checkIntegrity: (instanceId: string) =>
-      invoke<ModIntegrityAudit>("check_mod_integrity", { instanceId }),
+    checkIntegrity: (instanceId: string, jobId?: string) =>
+      invoke<ModIntegrityAudit>("check_mod_integrity", { instanceId, jobId }),
+    cancelIntegrityAudit: (jobId: string) => invoke<void>("cancel_mod_integrity_audit", { jobId }),
     latestIntegrityAudit: (instanceId: string) =>
       invoke<ModIntegrityAudit | null>("get_latest_mod_integrity_audit", { instanceId }),
     parse: (filePath: string) =>
       invoke<ModMetadata>("parse_mod_metadata", { filePath }),
     toggle: (instanceId: string, modId: string, enabled: boolean) =>
       invoke<void>("toggle_mod_enabled", { instanceId, modId, enabled }),
+    setDeletionMark: (instanceId: string, modIds: string[], marked: boolean) =>
+      invoke<void>("set_mod_deletion_mark", { instanceId, modIds, marked }),
     deleteSuggestion: (id: string) =>
       invoke<void>("delete_mod_suggestion", { id }),
     exportHtml: (input: ExportModListInput) =>
@@ -153,6 +163,8 @@ export const api = {
       invoke<InstanceCategory[]>("list_categories", { instanceId }),
     create: (input: CreateCategoryInput) =>
       invoke<InstanceCategory>("create_category", { input }),
+    updateColor: (categoryId: string, color: string) =>
+      invoke<void>("update_category_color", { categoryId, color }),
     delete: (input: DeleteCategoryInput) =>
       invoke<void>("delete_category", { input }),
   },
@@ -214,6 +226,7 @@ export const api = {
       invoke<void>("move_file", { source, destination }),
     delete: (path: string) => invoke<void>("delete_file", { path }),
     appDataDir: () => invoke<string>("get_app_data_dir"),
+    defaultBrowser: () => invoke<string>("get_default_browser"),
     listDirectory: (path: string) =>
       invoke<DirectoryEntry[]>("list_directory", { path }),
     logs: (limit = 200) => invoke<LogEntry[]>("list_logs", { limit }),

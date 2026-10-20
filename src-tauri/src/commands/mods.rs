@@ -1,24 +1,105 @@
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
 use std::time::SystemTime;
 
 use serde::Deserialize;
-use tauri::command;
+use tauri::{command, Emitter};
 use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::models::mod_metadata::{
-    BulkUpdateModMetadataInput, ModFile, ModIntegrityAudit, ModIntegrityAuditStatus,
-    ModIntegrityReport, ModIntegrityStatus, ModRelationshipGraph, ModRelationshipsForMod,
+    BulkUpdateModMetadataInput, LoaderKind, ModFile, ModIntegrityAudit, ModIntegrityAuditStatus,
+    ModIntegrityReport, ModIntegrityStatus, ModRelationshipGraph, ModRelationshipsForMod, ModSide,
     ModSuggestion, UpdateModMetadataInput, UpsertModSuggestionInput,
 };
-use crate::services::hash_service::hash_file;
-use crate::services::mod_parser::{fallback_metadata, parse_mod_jar};
+use crate::models::updates::UpdateMatchConfidence;
+use crate::services::change_plan::refresh_pack_truth_snapshot;
+use crate::services::hash_service::{hash_file, hash_file_sha512};
+use crate::services::mod_parser::{
+    fallback_metadata, mod_homepage, parse_mod_jar, parse_mod_jar_for_loader,
+};
 use crate::services::pack_truth::{scan_pack_integrity, scan_pack_truth};
 use crate::services::scanner::scan_mods_directory;
-use crate::services::updates::UpdateService;
+use crate::services::updates::{extract_modrinth_project_id, UpdateService};
 use crate::state::with_state;
+
+static SCAN_JOBS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+static AUDIT_JOBS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+
+fn scan_jobs() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    SCAN_JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn audit_jobs() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    AUDIT_JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct ScanJobGuard(Option<String>);
+
+impl Drop for ScanJobGuard {
+    fn drop(&mut self) {
+        if let Some(id) = &self.0 {
+            if let Ok(mut jobs) = scan_jobs().lock() {
+                jobs.remove(id);
+            }
+        }
+    }
+}
+
+struct AuditJobGuard(Option<String>);
+
+impl Drop for AuditJobGuard {
+    fn drop(&mut self) {
+        if let Some(id) = &self.0 {
+            if let Ok(mut jobs) = audit_jobs().lock() {
+                jobs.remove(id);
+            }
+        }
+    }
+}
+
+fn scan_progress(
+    app: &tauri::AppHandle,
+    job_id: Option<&str>,
+    phase: &str,
+    processed: usize,
+    total: usize,
+    current_mod: &str,
+) {
+    if let Some(id) = job_id {
+        let _ = app.emit("modly:mod-scan-progress", serde_json::json!({
+            "jobId": id, "phase": phase, "processed": processed, "total": total, "currentMod": current_mod,
+        }));
+    }
+}
+
+#[command]
+pub fn cancel_mod_scan(job_id: String) -> Result<(), String> {
+    scan_jobs()
+        .lock()
+        .map_err(|_| "Scan jobs unavailable")?
+        .entry(job_id)
+        .or_insert_with(|| Arc::new(AtomicBool::new(true)))
+        .store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[command]
+pub fn cancel_mod_integrity_audit(job_id: String) -> Result<(), String> {
+    audit_jobs()
+        .lock()
+        .map_err(|_| "Audit jobs unavailable")?
+        .entry(job_id)
+        .or_insert_with(|| Arc::new(AtomicBool::new(true)))
+        .store(true, Ordering::Relaxed);
+    Ok(())
+}
 
 #[command]
 pub async fn list_mods(instance_id: String) -> Result<Vec<ModFile>, String> {
@@ -43,6 +124,7 @@ pub async fn get_pack_truth(
             &instance_id,
             &Path::new(&instance.game_dir).join("mods"),
             &saved_mods,
+            LoaderKind::from_str(instance.loader.as_str()),
         )
         .map_err(|error| error.to_string())
     })
@@ -68,168 +150,428 @@ pub async fn get_mod_truth_relationships(
     instance_id: String,
     file_path: String,
 ) -> Result<crate::models::pack_truth::ModTruthRelationships, String> {
-    let truth = get_pack_truth(instance_id).await?;
-    if !truth
-        .mods
-        .iter()
-        .any(|mod_file| mod_file.file_path == file_path)
-    {
-        return Err("Mod not found in local pack".to_string());
-    }
-    Ok(truth.relationships_for(&file_path))
+    with_state(|state| {
+        let cached = state
+            .db
+            .get_pack_truth_snapshot(&instance_id)
+            .map_err(|error| error.to_string())?
+            .and_then(|(json, _, _)| serde_json::from_str::<crate::models::pack_truth::PackTruth>(&json).ok());
+        let truth = match cached {
+            Some(truth) if truth.mods.iter().any(|item| item.file_path == file_path) => truth,
+            _ => {
+                refresh_pack_truth_snapshot(state, &instance_id).map_err(|error| error.to_string())?;
+                let (json, _, _) = state
+                    .db
+                    .get_pack_truth_snapshot(&instance_id)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "Pack snapshot unavailable".to_string())?;
+                serde_json::from_str(&json).map_err(|error| error.to_string())?
+            }
+        };
+        if !truth.mods.iter().any(|item| item.file_path == file_path) {
+            return Err("Mod not found in local pack".to_string());
+        }
+        Ok(truth.relationships_for(&file_path))
+    })
 }
 
 #[command]
-pub async fn scan_instance_mods(instance_id: String) -> Result<Vec<ModFile>, String> {
-    let mut results = with_state(|state| {
-        let instance = state
-            .db
-            .get_instance(&instance_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "Instance not found".to_string())?;
-
-        let mods_dir = Path::new(&instance.game_dir).join("mods");
-        let jar_paths = scan_mods_directory(&mods_dir).map_err(|e| e.to_string())?;
-        let mut results = Vec::new();
-
-        for jar_path in jar_paths {
-            let file_name = jar_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let file_path = jar_path.to_string_lossy().to_string();
-            let enabled = !file_name.ends_with(".disabled");
-
-            let existing = state
+pub async fn scan_instance_mods(
+    instance_id: String,
+    job_id: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<Vec<ModFile>, String> {
+    let flag = if let Some(id) = job_id.as_ref() {
+        scan_jobs()
+            .lock()
+            .map_err(|_| "Scan jobs unavailable")?
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone()
+    } else {
+        Arc::new(AtomicBool::new(false))
+    };
+    let _guard = ScanJobGuard(job_id.clone());
+    let scan_instance_id = instance_id.clone();
+    let scan_job_id = job_id.clone();
+    let scan_app = app.clone();
+    let scan_flag = flag.clone();
+    let mut results = tauri::async_runtime::spawn_blocking(move || {
+        let instance_id = scan_instance_id;
+        with_state(|state| {
+            let instance = state
                 .db
-                .get_mod_by_path(&instance_id, &file_path)
-                .map_err(|e| e.to_string())?;
-
-            let metadata = if existing
-                .as_ref()
-                .and_then(|m| m.metadata.as_ref())
-                .map(|m| m.customized)
-                .unwrap_or(false)
-            {
-                existing.as_ref().and_then(|m| m.metadata.clone())
-            } else {
-                // A malformed embedded manifest should not leave the row without metadata.
-                // The filename fallback is marked for exact Modrinth hash enrichment below.
-                let parsed =
-                    Some(parse_mod_jar(&jar_path).unwrap_or_else(|_| fallback_metadata(&jar_path)));
-                match (&parsed, existing.as_ref().and_then(|m| m.metadata.as_ref())) {
-                    // Keep a previous exact Modrinth enrichment rather than looking it up on
-                    // every scan when the JAR itself still lacks a display name.
-                    (Some(parsed), Some(saved))
-                        if parsed.name_is_fallback
-                            && !saved.name_is_fallback
-                            && saved
-                                .modrinth_url
-                                .as_deref()
-                                .is_some_and(|url| url.contains("modrinth.com")) =>
-                    {
-                        Some(saved.clone())
-                    }
-                    _ => parsed,
-                }
-            };
-            let hash_sha256 = hash_file(&jar_path).ok();
-
-            let mod_file = ModFile {
-                id: existing
-                    .as_ref()
-                    .map(|m| m.id.clone())
-                    .unwrap_or_else(|| Uuid::new_v4().to_string()),
-                instance_id: instance_id.clone(),
-                file_name,
-                file_path: file_path.clone(),
-                installed_at: file_installed_at(&jar_path)
-                    .or_else(|| existing.as_ref().map(|m| m.installed_at.clone()))
-                    .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
-                enabled,
-                hash_sha256,
-                source_url: existing.as_ref().and_then(|m| m.source_url.clone()),
-                metadata,
-                categories: existing
-                    .as_ref()
-                    .map(|m| m.categories.clone())
-                    .unwrap_or_default(),
-                related_mods: existing
-                    .as_ref()
-                    .map(|m| m.related_mods.clone())
-                    .unwrap_or_default(),
-            };
-
-            state.db.upsert_mod(&mod_file).map_err(|e| e.to_string())?;
-            let saved = state
-                .db
-                .get_mod_by_path(&instance_id, &file_path)
+                .get_instance(&instance_id)
                 .map_err(|e| e.to_string())?
-                .unwrap_or(mod_file);
-            results.push(saved);
-        }
+                .ok_or_else(|| "Instance not found".to_string())?;
 
-        Ok(results)
-    })?;
+            let mods_dir = Path::new(&instance.game_dir).join("mods");
+            let jar_paths = scan_mods_directory(&mods_dir).map_err(|e| e.to_string())?;
+            let scanned_paths: HashSet<String> = jar_paths
+                .iter()
+                .map(|path| path.to_string_lossy().to_string())
+                .collect();
+            let mut results = Vec::new();
 
-    let modrinth = UpdateService::default();
-    for mod_file in &mut results {
-        let Some(metadata) = mod_file.metadata.as_mut() else {
-            continue;
-        };
-        let Some(hash) = mod_file.hash_sha256.as_deref() else {
-            continue;
-        };
-        if metadata.customized || !metadata.name_is_fallback || hash.trim().is_empty() {
-            continue;
-        }
+            let total = jar_paths.len();
+            for (index, jar_path) in jar_paths.into_iter().enumerate() {
+                if scan_flag.load(Ordering::Relaxed) {
+                    return Err("Scan canceled".to_string());
+                }
+                let file_name = jar_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                scan_progress(
+                    &scan_app,
+                    scan_job_id.as_deref(),
+                    "scanning",
+                    index,
+                    total,
+                    &file_name,
+                );
+                let file_path = jar_path.to_string_lossy().to_string();
+                let enabled = !file_name.ends_with(".disabled");
 
-        // A hash match identifies the exact downloaded file. Failures or no match leave the
-        // local normalized name untouched, so scanning remains useful offline.
-        let Ok(Some(project)) = modrinth.project_by_file_hash(hash).await else {
-            continue;
-        };
-        metadata.name = project.project.title;
-        if metadata.version == "?" {
-            metadata.version = project.version_number;
-        }
-        metadata.installed_modrinth_version_id = Some(project.version_id);
-        metadata.modrinth_url = Some(format!(
-            "https://modrinth.com/project/{}",
-            project.project.project_id
-        ));
-        metadata.name_is_fallback = false;
+                let existing = state
+                    .db
+                    .get_mod_by_path(&instance_id, &file_path)
+                    .map_err(|e| e.to_string())?;
+                let hash_sha256 = hash_file(&jar_path).ok();
 
-        let saved = with_state(|state| {
+                let mut metadata = if existing
+                    .as_ref()
+                    .and_then(|m| m.metadata.as_ref())
+                    .map(|m| m.customized)
+                    .unwrap_or(false)
+                {
+                    existing.as_ref().and_then(|m| m.metadata.clone())
+                } else {
+                    // A malformed embedded manifest should not leave the row without metadata.
+                    // The filename fallback is marked for exact Modrinth hash enrichment below.
+                    let parsed = Some(
+                        parse_mod_jar_for_loader(
+                            &jar_path,
+                            LoaderKind::from_str(instance.loader.as_str()),
+                        )
+                        .unwrap_or_else(|_| fallback_metadata(&jar_path)),
+                    );
+                    match (&parsed, existing.as_ref().and_then(|m| m.metadata.as_ref())) {
+                        // Keep a previous exact Modrinth enrichment rather than looking it up on
+                        // every scan when the JAR itself still lacks a display name.
+                        (Some(parsed), Some(saved))
+                            if parsed.name_is_fallback
+                                && !saved.name_is_fallback
+                                && hash_sha256.is_some()
+                                && existing.as_ref().and_then(|m| m.hash_sha256.as_ref())
+                                    == hash_sha256.as_ref()
+                                && saved
+                                    .modrinth_url
+                                    .as_deref()
+                                    .is_some_and(|url| url.contains("modrinth.com")) =>
+                        {
+                            Some(saved.clone())
+                        }
+                        _ => parsed,
+                    }
+                };
+                let source_url = existing
+                    .as_ref()
+                    .and_then(|mod_file| mod_file.source_url.clone())
+                    .or_else(|| {
+                        mod_homepage(&jar_path, LoaderKind::from_str(instance.loader.as_str()))
+                            .ok()
+                            .flatten()
+                    });
+                if let (Some(metadata), Some(url)) = (metadata.as_mut(), source_url.as_ref()) {
+                    if !metadata.customized
+                        && metadata.modrinth_url.is_none()
+                        && extract_modrinth_project_id(url).is_some()
+                    {
+                        metadata.modrinth_url = Some(url.clone());
+                    }
+                }
+                if hash_sha256.is_some()
+                    && existing
+                        .as_ref()
+                        .and_then(|mod_file| mod_file.hash_sha256.as_ref())
+                        == hash_sha256.as_ref()
+                {
+                    if let (Some(parsed), Some(saved)) = (
+                        metadata.as_mut(),
+                        existing
+                            .as_ref()
+                            .and_then(|mod_file| mod_file.metadata.as_ref()),
+                    ) {
+                        if !parsed.customized {
+                            if matches!(parsed.side, ModSide::Unknown | ModSide::Both)
+                                && matches!(saved.side, ModSide::Client | ModSide::Server)
+                            {
+                                parsed.side = saved.side;
+                            }
+                            parsed.modrinth_url = parsed
+                                .modrinth_url
+                                .take()
+                                .or_else(|| saved.modrinth_url.clone());
+                            parsed.installed_modrinth_version_id = parsed
+                                .installed_modrinth_version_id
+                                .take()
+                                .or_else(|| saved.installed_modrinth_version_id.clone());
+                        }
+                    }
+                }
+
+                let mod_file = ModFile {
+                    id: existing
+                        .as_ref()
+                        .map(|m| m.id.clone())
+                        .unwrap_or_else(|| Uuid::new_v4().to_string()),
+                    instance_id: instance_id.clone(),
+                    file_name,
+                    file_path: file_path.clone(),
+                    installed_at: file_installed_at(&jar_path)
+                        .or_else(|| existing.as_ref().map(|m| m.installed_at.clone()))
+                        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
+                    enabled,
+                    to_be_deleted: existing.as_ref().is_some_and(|m| m.to_be_deleted),
+                    hash_sha256,
+                    source_url,
+                    metadata,
+                    categories: existing
+                        .as_ref()
+                        .map(|m| m.categories.clone())
+                        .unwrap_or_default(),
+                    related_mods: existing
+                        .as_ref()
+                        .map(|m| m.related_mods.clone())
+                        .unwrap_or_default(),
+                };
+
+                state.db.upsert_mod(&mod_file).map_err(|e| e.to_string())?;
+                let saved = state
+                    .db
+                    .get_mod_by_path(&instance_id, &file_path)
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or(mod_file);
+                scan_progress(
+                    &scan_app,
+                    scan_job_id.as_deref(),
+                    "scanning",
+                    index + 1,
+                    total,
+                    &saved.file_name,
+                );
+                results.push(saved);
+            }
+
+            if scan_flag.load(Ordering::Relaxed) {
+                return Err("Scan canceled".to_string());
+            }
+
             state
                 .db
-                .upsert_mod(mod_file)
-                .map_err(|error| error.to_string())
-        });
-        if saved.is_err() {
-            continue;
+                .remove_unscanned_mods(&instance_id, &scanned_paths)
+                .map_err(|e| e.to_string())?;
+
+            Ok(results)
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    if flag.load(Ordering::Relaxed) {
+        return Err("Scan canceled".to_string());
+    }
+    scan_progress(
+        &app,
+        job_id.as_deref(),
+        "links",
+        results.len(),
+        results.len(),
+        "",
+    );
+
+    let saved_check = with_state(|state| {
+        state
+            .db
+            .get_update_check(&instance_id)
+            .map_err(|error| error.to_string())
+    })?;
+    if let Some(saved_check) = saved_check {
+        for mod_file in &mut results {
+            if flag.load(Ordering::Relaxed) {
+                return Err("Scan canceled".to_string());
+            }
+            let Some(metadata) = mod_file.metadata.as_mut() else {
+                continue;
+            };
+            if metadata.customized || metadata.modrinth_url.is_some() {
+                continue;
+            }
+            let Some(row) = saved_check.rows.iter().find(|row| {
+                row.item_id == mod_file.id
+                    && row.file_path == mod_file.file_path
+                    && row.file_name == mod_file.file_name
+                    && row.current_version.as_deref() == Some(metadata.version.as_str())
+                    && row.confirmed
+                    && row.match_confidence == UpdateMatchConfidence::Exact
+            }) else {
+                continue;
+            };
+            let Some(url) = row.project_url.as_ref() else {
+                continue;
+            };
+            metadata.modrinth_url = Some(url.clone());
+            let _ = with_state(|state| {
+                state
+                    .db
+                    .upsert_mod(mod_file)
+                    .map_err(|error| error.to_string())
+            });
         }
     }
 
-    with_state(|state| {
-        let instance = state
-            .db
-            .get_instance(&instance_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "Instance not found".to_string())?;
-        state
-            .db
-            .append_log(
-                "info",
-                &format!(
-                    "Scanned mods: {} mod{} found",
-                    results.len(),
-                    if results.len() == 1 { "" } else { "s" }
-                ),
-                Some(&instance.name),
-            )
-            .map_err(|e| e.to_string())
-    })?;
+    let unresolved = results
+        .iter()
+        .enumerate()
+        .filter_map(|(index, mod_file)| {
+            let metadata = mod_file.metadata.as_ref()?;
+            if metadata.customized
+                || (metadata.modrinth_url.is_some()
+                    && !matches!(metadata.side, ModSide::Unknown | ModSide::Both))
+            {
+                return None;
+            }
+            hash_file_sha512(Path::new(&mod_file.file_path))
+                .ok()
+                .map(|hash| (index, hash))
+        })
+        .collect::<Vec<_>>();
+    if flag.load(Ordering::Relaxed) {
+        return Err("Scan canceled".to_string());
+    }
+    if !unresolved.is_empty() {
+        let modrinth = UpdateService::default();
+        let hashes = unresolved
+            .iter()
+            .map(|(_, hash)| hash.clone())
+            .collect::<Vec<_>>();
+        if let Ok(versions) = modrinth.versions_by_file_hashes(&hashes).await {
+            if flag.load(Ordering::Relaxed) {
+                return Err("Scan canceled".to_string());
+            }
+            let project_ids = unresolved
+                .iter()
+                .filter_map(|(index, hash)| {
+                    results[*index]
+                        .metadata
+                        .as_ref()
+                        .filter(|metadata| metadata.name_is_fallback)
+                        .and_then(|_| versions.get(hash))
+                        .map(|version| version.project_id.clone())
+                })
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let mut project_names = std::collections::HashMap::new();
+            for batch in project_ids.chunks(100) {
+                if flag.load(Ordering::Relaxed) {
+                    return Err("Scan canceled".to_string());
+                }
+                if let Ok(projects) = modrinth.get_projects(batch).await {
+                    for project in projects {
+                        project_names.insert(project.project_id, project.title);
+                    }
+                }
+            }
+            for (index, hash) in unresolved {
+                if flag.load(Ordering::Relaxed) {
+                    return Err("Scan canceled".to_string());
+                }
+                let Some(version) = versions.get(&hash) else {
+                    continue;
+                };
+                let mod_file = &mut results[index];
+                let Some(metadata) = mod_file.metadata.as_mut() else {
+                    continue;
+                };
+                if metadata.modrinth_url.is_none() {
+                    metadata.modrinth_url = Some(format!(
+                        "https://modrinth.com/project/{}",
+                        version.project_id
+                    ));
+                }
+                metadata.installed_modrinth_version_id = Some(version.id.clone());
+                if matches!(metadata.side, ModSide::Unknown | ModSide::Both) {
+                    if let Some(side) = version.installation_side() {
+                        metadata.side = side;
+                    }
+                }
+                if metadata.name_is_fallback {
+                    if let Some(title) = project_names.get(&version.project_id) {
+                        metadata.name = title.clone();
+                        metadata.name_is_fallback = false;
+                    }
+                }
+                if metadata.version.trim().is_empty() || metadata.version == "?" {
+                    metadata.version = version.version_number.clone();
+                }
+                let _ = with_state(|state| {
+                    state
+                        .db
+                        .upsert_mod(mod_file)
+                        .map_err(|error| error.to_string())
+                });
+            }
+        }
+    }
+
+    if flag.load(Ordering::Relaxed) {
+        return Err("Scan canceled".to_string());
+    }
+    scan_progress(
+        &app,
+        job_id.as_deref(),
+        "snapshot",
+        results.len(),
+        results.len(),
+        "",
+    );
+    let scanned_count = results.len();
+    let snapshot_instance_id = instance_id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_state(|state| {
+            let instance = state
+                .db
+                .get_instance(&snapshot_instance_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Instance not found".to_string())?;
+            if let Err(error) = refresh_pack_truth_snapshot(state, &snapshot_instance_id) {
+                let _ = state.db.append_log(
+                    "warn",
+                    &format!("Could not save removal review snapshot: {error}"),
+                    Some(&instance.name),
+                );
+            }
+            state
+                .db
+                .append_log(
+                    "info",
+                    &format!(
+                        "Scanned mods: {} mod{} found",
+                        scanned_count,
+                        if scanned_count == 1 { "" } else { "s" }
+                    ),
+                    Some(&instance.name),
+                )
+                .map_err(|e| e.to_string())
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if flag.load(Ordering::Relaxed) {
+        return Err("Scan canceled".to_string());
+    }
     Ok(results)
 }
 
@@ -241,8 +583,23 @@ pub async fn parse_mod_metadata(
 }
 
 #[command]
-pub async fn check_mod_integrity(instance_id: String) -> Result<ModIntegrityAudit, String> {
-    with_state(|state| {
+pub async fn check_mod_integrity(
+    instance_id: String,
+    job_id: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<ModIntegrityAudit, String> {
+    let flag = if let Some(id) = job_id.as_ref() {
+        audit_jobs()
+            .lock()
+            .map_err(|_| "Audit jobs unavailable")?
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone()
+    } else {
+        Arc::new(AtomicBool::new(false))
+    };
+    let _guard = AuditJobGuard(job_id.clone());
+    tauri::async_runtime::spawn_blocking(move || with_state(|state| {
         let instance = state
             .db
             .get_instance(&instance_id)
@@ -252,10 +609,21 @@ pub async fn check_mod_integrity(instance_id: String) -> Result<ModIntegrityAudi
             .db
             .list_mods(&instance_id)
             .map_err(|e| e.to_string())?;
-        let reports = mods
-            .iter()
-            .map(check_mod_file_integrity)
-            .collect::<Vec<_>>();
+        let mut reports = Vec::with_capacity(mods.len());
+        for (index, mod_file) in mods.iter().enumerate() {
+            if flag.load(Ordering::Relaxed) {
+                return Err("Audit canceled".to_string());
+            }
+            if let Some(id) = job_id.as_ref() {
+                let _ = app.emit("modly:mod-audit-progress", serde_json::json!({
+                    "jobId": id, "processed": index, "total": mods.len(), "currentMod": mod_file.file_name,
+                }));
+            }
+            reports.push(check_mod_file_integrity(mod_file));
+        }
+        if flag.load(Ordering::Relaxed) {
+            return Err("Audit canceled".to_string());
+        }
         let healthy_mods = reports.iter().filter(|report| report.healthy).count();
         let corrupted_mods = reports.len().saturating_sub(healthy_mods);
         let audit = ModIntegrityAudit {
@@ -294,7 +662,9 @@ pub async fn check_mod_integrity(instance_id: String) -> Result<ModIntegrityAudi
             .map_err(|e| e.to_string())?;
 
         Ok(audit)
-    })
+    }))
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[command]
@@ -418,6 +788,20 @@ pub async fn set_mod_enabled(mod_id: String, enabled: bool) -> Result<(), String
 }
 
 #[command]
+pub async fn set_mod_deletion_mark(
+    instance_id: String,
+    mod_ids: Vec<String>,
+    marked: bool,
+) -> Result<(), String> {
+    with_state(|state| {
+        state
+            .db
+            .set_mod_deletion_mark(&instance_id, &mod_ids, marked)
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[command]
 pub async fn toggle_mod_enabled(
     instance_id: String,
     mod_id: String,
@@ -435,6 +819,7 @@ pub async fn toggle_mod_enabled(
 
         let path = Path::new(&mod_file.file_path);
         let disabled_path = path.with_extension("jar.disabled");
+        let mut new_path = mod_file.file_path.clone();
 
         if enabled {
             if path.extension().map(|e| e == "disabled").unwrap_or(false) {
@@ -446,6 +831,7 @@ pub async fn toggle_mod_enabled(
                 );
                 if path.exists() {
                     std::fs::rename(&path, &enabled_path).map_err(|e| e.to_string())?;
+                    new_path = enabled_path.to_string_lossy().to_string();
                 }
             } else if disabled_path.exists() {
                 std::fs::rename(&disabled_path, path).map_err(|e| e.to_string())?;
@@ -454,12 +840,13 @@ pub async fn toggle_mod_enabled(
             let target = format!("{}.disabled", mod_file.file_path);
             if path.exists() && !mod_file.file_path.ends_with(".disabled") {
                 std::fs::rename(path, &target).map_err(|e| e.to_string())?;
+                new_path = target;
             }
         }
 
         state
             .db
-            .set_mod_enabled(&mod_id, enabled)
+            .set_mod_file_state(&mod_id, &new_path, enabled)
             .map_err(|e| e.to_string())?;
         let instance_name = state
             .db

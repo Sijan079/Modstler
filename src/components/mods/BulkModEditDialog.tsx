@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Save } from "lucide-react";
+import { Check, Info, Save } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -11,6 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { ThemedSelect } from "@/components/ui/themed-select";
+import { Tooltip } from "@/components/ui/tooltip";
+import { categoryPillStyle } from "@/lib/category-color";
 import type {
   BulkUpdateModMetadataInput,
   InstanceCategory,
@@ -74,13 +76,15 @@ export function BulkModEditDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md" onOpenAutoFocus={(event) => { event.preventDefault(); document.getElementById("bulk-mod-loader")?.focus(); }}>
         <DialogHeader>
-          <DialogTitle>Bulk edit mods</DialogTitle>
-          <DialogDescription>
-            Set categories, loader, and side for {selectedCount} selected mod{selectedCount === 1 ? "" : "s"}.
-            Categories replace each mod&apos;s current categories.
-          </DialogDescription>
+          <div className="flex items-center gap-2">
+            <DialogTitle>Bulk Edit Selected Mods</DialogTitle>
+            <Tooltip content="Changes apply to all selected mods. Categories replace their current categories.">
+              <button type="button" aria-label="Changes apply to all selected mods. Categories replace their current categories." className="rounded text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"><Info aria-hidden="true" className="h-4 w-4" /></button>
+            </Tooltip>
+          </div>
+          <DialogDescription className="sr-only">Edit categories, loader, and side for selected mods.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-2">
           <div className="grid grid-cols-2 gap-4">
@@ -112,8 +116,11 @@ export function BulkModEditDialog({
             ) : (
               <div className="flex flex-wrap gap-2">
                 {categories.map((category) => (
-                  <button key={category.id} type="button" onClick={() => toggleCategory(category.id)}>
-                    <Badge variant={categoryIds.includes(category.id) ? "default" : "outline"}>{category.name}</Badge>
+                  <button key={category.id} type="button" aria-pressed={categoryIds.includes(category.id)} onClick={() => toggleCategory(category.id)} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-card)]">
+                    <Badge variant="secondary" className={`gap-1 ${categoryIds.includes(category.id) ? "ring-2 ring-white/70 ring-offset-2 ring-offset-[var(--color-card)]" : ""}`} style={categoryPillStyle(category)}>
+                      {categoryIds.includes(category.id) && <Check aria-hidden="true" className="h-3 w-3" />}
+                      {category.name}
+                    </Badge>
                   </button>
                 ))}
               </div>

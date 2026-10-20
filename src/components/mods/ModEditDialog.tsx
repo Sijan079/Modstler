@@ -1,7 +1,6 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
-import { ExternalLink, RotateCcw, Save } from "lucide-react";
+import { Check, ChevronDown, ExternalLink, Save } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Dialog,
@@ -15,13 +14,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { ThemedSelect } from "@/components/ui/themed-select";
+import { Tooltip } from "@/components/ui/tooltip";
+import { categoryPillStyle } from "@/lib/category-color";
 import type {
   InstanceCategory,
   ModFile,
   ModLoaderKind,
-  ModRelationshipType,
   ModSide,
-  UpdateModRelationshipInput,
   UpdateModMetadataInput,
 } from "@/lib/types";
 import { formatLoader } from "@/lib/utils";
@@ -36,7 +35,7 @@ const LOADERS: ModLoaderKind[] = [
   "unknown",
 ];
 
-const SIDES: ModSide[] = ["unknown", "client", "server", "both"];
+const SIDES: ModSide[] = ["client", "server", "both"];
 
 interface ModEditDialogProps {
   mod: ModFile | null;
@@ -45,9 +44,7 @@ interface ModEditDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (input: UpdateModMetadataInput) => void;
-  onReset: (modId: string) => void;
   saving?: boolean;
-  resetting?: boolean;
 }
 
 export function ModEditDialog({
@@ -57,9 +54,7 @@ export function ModEditDialog({
   open,
   onOpenChange,
   onSave,
-  onReset,
   saving,
-  resetting,
 }: ModEditDialogProps) {
   const [name, setName] = useState("");
   const [version, setVersion] = useState("");
@@ -68,11 +63,18 @@ export function ModEditDialog({
   const [loader, setLoader] = useState<ModLoaderKind>("unknown");
   const [side, setSide] = useState<ModSide>("unknown");
   const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
-  const [relatedMods, setRelatedMods] = useState<UpdateModRelationshipInput[]>([]);
-  const { data: declared, isPending: declaredPending, error: declaredError } = useQuery({
-    queryKey: ["mod-truth-relationships", mod?.instanceId, mod?.filePath],
-    queryFn: () => api.mods.truthRelationships(mod!.instanceId, mod!.filePath),
+  const [relationshipsExpanded, setRelationshipsExpanded] = useState(false);
+  const { data: relationships, isError: relationshipsError } = useQuery({
+    queryKey: ["mod-info-relationships", mod?.instanceId, mod?.id, mod?.filePath],
+    queryFn: async () => {
+      const [declared, manual] = await Promise.all([
+        api.mods.truthRelationships(mod!.instanceId, mod!.filePath),
+        api.mods.relationships(mod!.id),
+      ]);
+      return { declared, manual };
+    },
     enabled: open && !!mod,
+    staleTime: Infinity,
   });
 
   useEffect(() => {
@@ -85,7 +87,7 @@ export function ModEditDialog({
     setLoader((meta?.loader as ModLoaderKind) ?? "unknown");
     setSide(meta?.side ?? "unknown");
     setSelectedCategoryIds(mod.categories.map((category) => category.id));
-    setRelatedMods(mod.relatedMods ?? []);
+    setRelationshipsExpanded(false);
   }, [mod]);
 
   if (!mod) return null;
@@ -114,46 +116,9 @@ export function ModEditDialog({
       side,
       modIdField: mod.metadata?.modId ?? null,
       categoryIds: selectedCategoryIds,
-      relatedMods: relatedMods.filter((relatedMod) => relatedMod.targetModId),
+      relatedMods: (mod.relatedMods ?? []).filter((relatedMod) => relatedMod.targetModId),
     });
   };
-
-  const relationshipOptions = mods
-    .filter((candidate) => candidate.id !== mod.id)
-    .sort((a, b) =>
-      (a.metadata?.name ?? a.fileName).localeCompare(b.metadata?.name ?? b.fileName)
-    );
-
-  const addRelatedMod = () => {
-    const nextTarget = relationshipOptions.find(
-      (candidate) => !relatedMods.some((relatedMod) => relatedMod.targetModId === candidate.id)
-    );
-    setRelatedMods((prev) => [
-      ...prev,
-      {
-        targetModId: nextTarget?.id ?? "",
-        relationshipType: "dependency",
-      },
-    ]);
-  };
-
-  const updateRelatedMod = (
-    index: number,
-    patch: Partial<UpdateModRelationshipInput>
-  ) => {
-    setRelatedMods((prev) =>
-      prev.map((relatedMod, relatedIndex) =>
-        relatedIndex === index ? { ...relatedMod, ...patch } : relatedMod
-      )
-    );
-  };
-
-  const removeRelatedMod = (index: number) => {
-    setRelatedMods((prev) => prev.filter((_, relatedIndex) => relatedIndex !== index));
-  };
-
-  const getRelationshipLabel = (value: ModRelationshipType) =>
-    value === "addon_for" ? "Add-on For" : "Dependency";
 
   const openWebsite = () => {
     const url = normalizeSourceUrl(websiteUrl);
@@ -162,11 +127,19 @@ export function ModEditDialog({
     }
   };
 
+  const nameForPath = (path: string) => mods.find((item) => item.filePath === path)?.metadata?.name ?? path.split(/[\\/]/).pop() ?? path;
+  const relatedNames = relationships ? [...new Set([
+    ...relationships.declared.outgoing.filter((edge) => edge.targetFilePath).map((edge) => nameForPath(edge.targetFilePath!)),
+    ...relationships.declared.incoming.map((edge) => nameForPath(edge.sourceFilePath)),
+    ...relationships.manual.outgoing.map((edge) => edge.targetModName),
+    ...relationships.manual.incoming.map((edge) => edge.sourceModName),
+  ])].sort((a, b) => a.localeCompare(b)) : [];
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Edit mod info</DialogTitle>
+      <DialogContent className="modly-modal-scrollbar max-h-[90vh] w-[calc(100vw-2rem)] max-w-lg min-w-0 overflow-x-hidden overflow-y-auto">
+        <DialogHeader className="min-w-0">
+          <DialogTitle>Edit Mod Info</DialogTitle>
           <DialogDescription className="truncate">
             {mod.fileName}
             {mod.metadata?.customized && (
@@ -175,8 +148,8 @@ export function ModEditDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-4 py-2">
-          <div className="space-y-2">
+        <div className="grid min-w-0 gap-4 py-2">
+          <div className="min-w-0 space-y-2">
             <Label htmlFor="mod-name">Display name</Label>
             <Input
               id="mod-name"
@@ -185,8 +158,8 @@ export function ModEditDialog({
               placeholder="e.g. Sodium"
             />
           </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
+          <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="mod-version">Version</Label>
               <Input
                 id="mod-version"
@@ -195,7 +168,7 @@ export function ModEditDialog({
                 placeholder="e.g. 0.5.11"
               />
             </div>
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="mod-loader">Loader</Label>
               <ThemedSelect
                 id="mod-loader"
@@ -205,27 +178,23 @@ export function ModEditDialog({
                 options={LOADERS.map((value) => ({ value, label: formatLoader(value) }))}
               />
             </div>
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="mod-side">Side</Label>
               <ThemedSelect
                 id="mod-side"
                 className="w-full"
                 value={side}
                 onValueChange={(value) => setSide(value as ModSide)}
+                placeholder="Client-side, Server-side, etc."
+                mutedPlaceholder
                 options={SIDES.map((value) => ({
                   value,
-                  label: value === "unknown"
-                      ? ""
-                      : value === "client"
-                      ? "Client"
-                      : value === "server"
-                        ? "Server"
-                        : "Both",
+                  label: value === "client" ? "Client" : value === "server" ? "Server" : "Both",
                 }))}
               />
             </div>
           </div>
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <Label htmlFor="mod-authors">Authors (comma-separated)</Label>
             <Input
               id="mod-authors"
@@ -233,28 +202,26 @@ export function ModEditDialog({
               onChange={(e) => setAuthors(e.target.value)}
             />
           </div>
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <Label htmlFor="mod-website">Website URL (optional)</Label>
-            <div className="flex gap-2">
+            <div className="relative min-w-0">
               <Input
                 id="mod-website"
+                className="pr-11"
                 value={websiteUrl}
                 onChange={(e) => setWebsiteUrl(e.target.value)}
                 placeholder="https://modrinth.com/mod/... or https://curseforge.com/..."
               />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={openWebsite}
-                disabled={!normalizeSourceUrl(websiteUrl)}
-                title="Open in browser"
-              >
-                <ExternalLink className="h-4 w-4" />
-              </Button>
+              <div className="absolute inset-y-0 right-1 flex items-center">
+                <Tooltip content="Open website" align="end">
+                  <button type="button" className="flex h-8 w-8 items-center justify-center rounded text-white hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] disabled:pointer-events-none" onClick={openWebsite} disabled={!normalizeSourceUrl(websiteUrl)} aria-label="Open website">
+                    <ExternalLink aria-hidden="true" className="h-4 w-4" />
+                  </button>
+                </Tooltip>
+              </div>
             </div>
           </div>
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <Label>Categories</Label>
             {categories.length === 0 ? (
               <p className="text-xs text-[var(--color-muted-foreground)]">
@@ -268,13 +235,16 @@ export function ModEditDialog({
                     <button
                       key={category.id}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => toggleCategory(category.id)}
-                      className="focus:outline-none"
+                      className="max-w-full rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-card)]"
                     >
                       <Badge
-                        variant={selected ? "default" : "outline"}
-                        className="cursor-pointer"
+                        variant="secondary"
+                        className={`max-w-full break-words ${selected ? "gap-1 ring-2 ring-white/70 ring-offset-2 ring-offset-[var(--color-card)]" : ""}`}
+                        style={categoryPillStyle(category)}
                       >
+                        {selected && <Check aria-hidden="true" className="h-3 w-3" />}
                         {category.name}
                       </Badge>
                     </button>
@@ -283,156 +253,33 @@ export function ModEditDialog({
               </div>
             )}
           </div>
-          <div className="space-y-3">
-            <div className="rounded-md border border-[var(--color-border)] p-3 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2"><strong>Declared relationships</strong><Link className="text-[var(--color-primary)] hover:underline" to={`/dependencies?mod=${encodeURIComponent(mod.filePath)}`} onClick={() => onOpenChange(false)}>Open graph</Link></div>
-              {declaredPending ? <p role="status">Loading relationships...</p> : declaredError ? <p role="alert">Could not load declared relationships.</p> : declared && <p className="mt-1 text-[var(--color-muted-foreground)]">{declared.outgoing.length} declared links; {declared.incoming.length} incoming references. {declared.requiredDependentPaths.length} required dependent paths. Review the graph before removal.</p>}
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <Label>Related Mods</Label>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={addRelatedMod}
-                disabled={relationshipOptions.length === 0}
-              >
-                Add Related Mod
-              </Button>
-            </div>
-            {relatedMods.length === 0 ? (
-              <p className="text-xs text-[var(--color-muted-foreground)]">
-                No related mods mapped yet.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {relatedMods.map((relatedMod, index) => (
-                  <div key={`${relatedMod.targetModId || "new"}-${index}`} className="grid gap-2 md:grid-cols-[1fr_10rem_auto]">
-                    <RelatedModPicker
-                      value={relatedMod.targetModId}
-                      options={relationshipOptions}
-                      disabledIds={relatedMods
-                        .filter((_, relatedIndex) => relatedIndex !== index)
-                        .map((existing) => existing.targetModId)}
-                      onChange={(targetModId) =>
-                        updateRelatedMod(index, { targetModId })
-                      }
-                    />
-                    <ThemedSelect
-                      className="w-full"
-                      value={relatedMod.relationshipType}
-                      onValueChange={(value) =>
-                        updateRelatedMod(index, {
-                          relationshipType: value as ModRelationshipType,
-                        })
-                      }
-                      options={[
-                        { value: "dependency", label: getRelationshipLabel("dependency") },
-                        { value: "addon_for", label: getRelationshipLabel("addon_for") },
-                      ]}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => removeRelatedMod(index)}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                ))}
+          {(relatedNames.length > 0 || relationshipsError) && <div className="min-w-0 border-t border-[var(--color-border)] pt-3">
+            <button type="button" className="flex min-h-9 w-full items-center justify-between gap-2 text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" aria-expanded={relationshipsExpanded} onClick={() => setRelationshipsExpanded((expanded) => !expanded)}>
+              Relationships
+              <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-[var(--color-muted-foreground)] transition-transform motion-reduce:transition-none ${relationshipsExpanded ? "rotate-180" : ""}`} />
+            </button>
+            {relationshipsExpanded && (
+              <div className="pt-2">
+                {relationshipsError ? <p role="alert" className="text-sm text-[var(--color-destructive)]">Could not load relationships.</p> : (
+                  <ul className="list-disc space-y-1 pl-5 text-sm">
+                    {relatedNames.map((name) => <li key={name} className="break-words">{name}</li>)}
+                  </ul>
+                )}
               </div>
             )}
-          </div>
+          </div>}
         </div>
 
-        <div className="flex justify-between gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={resetting}
-            onClick={() => onReset(mod.id)}
-          >
-            <RotateCcw className={`h-4 w-4 ${resetting ? "animate-spin" : ""}`} />
-            Re-parse from JAR
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Cancel
           </Button>
-          <div className="flex gap-2">
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button onClick={handleSave} disabled={saving}>
-              <Save className="h-4 w-4" />
-              Save
-            </Button>
-          </div>
+          <Button onClick={handleSave} disabled={saving}>
+            <Save className="h-4 w-4" />
+            Save
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function RelatedModPicker({
-  value,
-  options,
-  disabledIds,
-  onChange,
-}: {
-  value: string;
-  options: ModFile[];
-  disabledIds: string[];
-  onChange: (targetModId: string) => void;
-}) {
-  const listId = useId();
-  const [text, setText] = useState("");
-
-  useEffect(() => {
-    const selected = options.find((candidate) => candidate.id === value);
-    setText(selected ? selected.metadata?.name ?? selected.fileName : "");
-  }, [options, value]);
-
-  const availableOptions = options.filter(
-    (candidate) => !disabledIds.includes(candidate.id) || candidate.id === value
-  );
-
-  const resolveSelection = (nextText: string) => {
-    const match = availableOptions.find(
-      (candidate) =>
-        (candidate.metadata?.name ?? candidate.fileName).toLowerCase() ===
-        nextText.trim().toLowerCase()
-    );
-    if (match) {
-      onChange(match.id);
-    } else if (!nextText.trim()) {
-      onChange("");
-    }
-  };
-
-  return (
-    <>
-      <input
-        list={listId}
-        className="flex h-9 w-full rounded-md border border-[var(--color-input)] bg-[var(--color-muted)] px-3 text-sm"
-        value={text}
-        onChange={(event) => {
-          const nextText = event.target.value;
-          setText(nextText);
-        }}
-        onBlur={() => resolveSelection(text)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            resolveSelection(text);
-          }
-        }}
-        placeholder="Search related mod..."
-      />
-      <datalist id={listId}>
-        {availableOptions.map((candidate) => (
-          <option
-            key={candidate.id}
-            value={candidate.metadata?.name ?? candidate.fileName}
-          />
-        ))}
-      </datalist>
-    </>
   );
 }

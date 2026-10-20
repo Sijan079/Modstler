@@ -270,7 +270,7 @@ function GraphFilterMenu({
           <DropdownMenu.Content
             align="end"
             sideOffset={8}
-            className="z-50 min-w-52 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 shadow-lg"
+            className="modly-dropdown-motion z-50 min-w-52 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 shadow-lg"
           >
             <DropdownMenu.CheckboxItem
               checked={showIsolated}

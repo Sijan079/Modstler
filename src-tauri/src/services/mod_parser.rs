@@ -13,18 +13,26 @@ pub fn parse_mod_jar(path: &Path) -> Result<ModMetadata> {
         .unwrap_or_else(|| fallback_metadata(path)))
 }
 
+pub fn parse_mod_jar_for_loader(path: &Path, loader: LoaderKind) -> Result<ModMetadata> {
+    Ok(parse_mod_jar_observed_for_loader(path, loader)?
+        .map(|(metadata, _)| metadata)
+        .unwrap_or_else(|| fallback_metadata(path)))
+}
+
 /// Returns only facts found in a supported manifest. Missing manifests stay unknown.
 pub fn parse_mod_jar_observed(path: &Path) -> Result<Option<(ModMetadata, &'static str)>> {
+    parse_mod_jar_observed_for_loader(path, LoaderKind::Unknown)
+}
+
+pub fn parse_mod_jar_observed_for_loader(
+    path: &Path,
+    loader: LoaderKind,
+) -> Result<Option<(ModMetadata, &'static str)>> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("Failed to open mod jar: {}", path.display()))?;
     let mut archive = ZipArchive::new(file)?;
 
-    for manifest in [
-        "fabric.mod.json",
-        "META-INF/neoforge.mods.toml",
-        "META-INF/mods.toml",
-        "mcmod.info",
-    ] {
+    for manifest in manifest_order(loader) {
         if !archive.file_names().any(|name| name == manifest) {
             continue;
         }
@@ -58,6 +66,78 @@ pub fn parse_mod_jar_observed(path: &Path) -> Result<Option<(ModMetadata, &'stat
             .dependencies
             .sort_by(|left, right| (&left.kind, &left.mod_id).cmp(&(&right.kind, &right.mod_id)));
         return Ok(Some((finalize_metadata(metadata, path), manifest)));
+    }
+    Ok(None)
+}
+
+fn manifest_order(loader: LoaderKind) -> [&'static str; 4] {
+    match loader {
+        LoaderKind::NeoForge => [
+            "META-INF/neoforge.mods.toml",
+            "META-INF/mods.toml",
+            "fabric.mod.json",
+            "mcmod.info",
+        ],
+        LoaderKind::Forge => [
+            "META-INF/mods.toml",
+            "META-INF/neoforge.mods.toml",
+            "fabric.mod.json",
+            "mcmod.info",
+        ],
+        _ => [
+            "fabric.mod.json",
+            "META-INF/neoforge.mods.toml",
+            "META-INF/mods.toml",
+            "mcmod.info",
+        ],
+    }
+}
+
+pub fn mod_homepage(path: &Path, loader: LoaderKind) -> Result<Option<String>> {
+    let mut archive = ZipArchive::new(std::fs::File::open(path)?)?;
+    for manifest in manifest_order(loader) {
+        let mut content = String::new();
+        if read_zip_entry(&mut archive, manifest, &mut content).is_err() {
+            continue;
+        }
+        let url = if manifest == "fabric.mod.json" {
+            serde_json::from_str::<serde_json::Value>(&content)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("contact")
+                        .and_then(|contact| {
+                            contact.get("homepage").or_else(|| contact.get("sources"))
+                        })
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string)
+                })
+        } else if manifest.ends_with("mods.toml") {
+            let mut in_mods = false;
+            content.lines().find_map(|line| {
+                let line = line.trim();
+                if line.starts_with("[[") {
+                    in_mods = line
+                        .split('#')
+                        .next()
+                        .is_some_and(|header| header.trim() == "[[mods]]");
+                }
+                if !in_mods {
+                    return None;
+                }
+                let (key, value) = line.split_once('=')?;
+                matches!(key.trim(), "displayURL" | "modURL")
+                    .then(|| toml_value(value).to_string())
+                    .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            })
+        } else {
+            None
+        };
+        if let Some(url) =
+            url.filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return Ok(Some(url));
+        }
     }
     Ok(None)
 }
@@ -167,7 +247,7 @@ fn try_parse_fabric(archive: &mut ZipArchive<std::fs::File>) -> Result<Option<Mo
         side: match parsed.environment.as_deref() {
             Some("client") => ModSide::Client,
             Some("server") => ModSide::Server,
-            Some("*") => ModSide::Both,
+            None | Some("*") => ModSide::Both,
             _ => ModSide::Unknown,
         },
         mod_id: parsed.id,
@@ -237,6 +317,15 @@ fn detect_toml_loader(content: &str) -> Option<LoaderKind> {
     None
 }
 
+fn toml_value(value: &str) -> &str {
+    let value = value.trim();
+    match value.chars().next() {
+        Some('"') => value[1..].split('"').next().unwrap_or(value),
+        Some('\'') => value[1..].split('\'').next().unwrap_or(value),
+        _ => value.split('#').next().unwrap_or(value).trim(),
+    }
+}
+
 fn parse_mods_toml(content: &str, loader: LoaderKind) -> ModMetadata {
     let mut name = "Unknown Mod".to_string();
     let mut version = "?".to_string();
@@ -252,18 +341,19 @@ fn parse_mods_toml(content: &str, loader: LoaderKind) -> ModMetadata {
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("[[") {
+            let header = trimmed.split('#').next().unwrap_or(trimmed).trim();
             if let (Some(owner), Some(dependency)) =
                 (dependency_owner.take(), current_dependency.take())
             {
                 dependency_records.push((owner, dependency));
             }
-            if trimmed == "[[mods]]" {
+            if header == "[[mods]]" {
                 in_mods_block = true;
                 primary_mod_block = mod_id.is_none();
             } else {
                 in_mods_block = false;
                 primary_mod_block = false;
-                dependency_owner = trimmed
+                dependency_owner = header
                     .strip_prefix("[[dependencies.")
                     .and_then(|value| value.strip_suffix("]]"))
                     .map(|owner| owner.trim().to_string());
@@ -282,7 +372,7 @@ fn parse_mods_toml(content: &str, loader: LoaderKind) -> ModMetadata {
             continue;
         };
         let key = key.trim();
-        let value = value.trim().trim_matches('"');
+        let value = toml_value(value);
         if in_mods_block {
             match key {
                 "modId" if primary_mod_block => mod_id = Some(value.to_string()),
@@ -564,9 +654,16 @@ fn split_camel_case(word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+    use std::io::Write;
     use std::path::Path;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
 
-    use super::{finalize_metadata, parse_mods_toml, split_name_and_version, FabricPerson};
+    use super::{
+        finalize_metadata, mod_homepage, parse_mod_jar_observed_for_loader, parse_mods_toml,
+        split_name_and_version, FabricPerson,
+    };
     use crate::models::mod_metadata::{LoaderKind, ModMetadata, ModSide};
 
     #[test]
@@ -604,6 +701,27 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(names, vec!["Harvey_Husky", "Example Author"]);
+    }
+
+    #[test]
+    fn defaults_omitted_fabric_environment_to_both() {
+        let path = std::env::temp_dir().join(format!(
+            "modly-fabric-side-{}.jar",
+            uuid::Uuid::new_v4()
+        ));
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("fabric.mod.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"id":"example","version":"1.0"}"#)
+            .unwrap();
+        zip.finish().unwrap();
+
+        let metadata = parse_mod_jar_observed_for_loader(&path, LoaderKind::Fabric)
+            .unwrap()
+            .unwrap()
+            .0;
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(metadata.side, ModSide::Both);
     }
 
     #[test]
@@ -684,5 +802,55 @@ versionRange = "[2.0,)"
             .any(|dependency| dependency.mod_id == "librarymod"
                 && dependency.kind == "required"
                 && dependency.version_range.as_deref() == Some("[2.0,)")));
+    }
+
+    #[test]
+    fn parses_mods_header_with_inline_comment() {
+        let metadata = parse_mods_toml(
+            "[[mods]] #mandatory\nmodId = \"modernfix\" #mandatory\nversion = \"5.27.26\"\n[[dependencies.modernfix]] #optional\nmodId = \"minecraft\"\ntype = \"required\"",
+            LoaderKind::NeoForge,
+        );
+        assert_eq!(metadata.mod_id.as_deref(), Some("modernfix"));
+        assert!(metadata
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.mod_id == "minecraft"));
+    }
+
+    #[test]
+    fn chooses_manifest_for_instance_loader() {
+        let path =
+            std::env::temp_dir().join(format!("modly-dual-manifest-{}.jar", uuid::Uuid::new_v4()));
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("fabric.mod.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"id":"dualmod","name":"Dual Mod","version":"1.0","contact":{"homepage":"https://fabric.example/mod"}}"#)
+            .unwrap();
+        zip.start_file("META-INF/neoforge.mods.toml", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"[[mods]]\nmodId = \"dualmod\"\nversion = \"1.0\"\ndisplayURL = \"https://neoforge.example/mod\"\n")
+            .unwrap();
+        zip.finish().unwrap();
+
+        let fabric = parse_mod_jar_observed_for_loader(&path, LoaderKind::Fabric)
+            .unwrap()
+            .unwrap();
+        let neo = parse_mod_jar_observed_for_loader(&path, LoaderKind::NeoForge)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fabric.0.loader, LoaderKind::Fabric);
+        assert_eq!(neo.0.loader, LoaderKind::NeoForge);
+        assert_eq!(neo.0.mod_id.as_deref(), Some("dualmod"));
+        assert_eq!(
+            mod_homepage(&path, LoaderKind::Fabric).unwrap().as_deref(),
+            Some("https://fabric.example/mod")
+        );
+        assert_eq!(
+            mod_homepage(&path, LoaderKind::NeoForge)
+                .unwrap()
+                .as_deref(),
+            Some("https://neoforge.example/mod")
+        );
+        std::fs::remove_file(path).unwrap();
     }
 }

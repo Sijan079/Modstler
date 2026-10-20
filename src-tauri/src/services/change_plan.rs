@@ -12,12 +12,13 @@ use uuid::Uuid;
 use crate::models::change_plan::{
     ChangeApplyResult, ChangeBackup, ChangeKind, ChangePlan, ChangeRequest,
 };
-use crate::models::mod_metadata::{ModFile, ModMetadata, ModSuggestion};
+use crate::models::mod_metadata::{LoaderKind, ModFile, ModMetadata, ModSuggestion};
 use crate::models::pack_truth::PackTruth;
 use crate::services::database::Database;
 use crate::services::hash_service::hash_file;
-use crate::services::mod_parser::parse_mod_jar_observed;
+use crate::services::mod_parser::parse_mod_jar_observed_for_loader;
 use crate::services::pack_truth::{scan_pack_truth, verify_archive};
+use crate::services::scanner::scan_mods_directory;
 use crate::state::AppState;
 
 #[derive(Clone)]
@@ -98,6 +99,12 @@ pub fn cleanup_abandoned_stages(db: &Database) -> Result<Vec<String>> {
         ".jar",
         Duration::from_secs(7 * 24 * 60 * 60),
     );
+    warnings.extend(cleanup_stage_dir(
+        &std::env::temp_dir(),
+        "modly-update-",
+        ".jar",
+        Duration::from_secs(24 * 60 * 60),
+    ));
     for instance in db.list_instances()? {
         warnings.extend(cleanup_stage_dir(
             &Path::new(&instance.game_dir).join("mods"),
@@ -107,6 +114,24 @@ pub fn cleanup_abandoned_stages(db: &Database) -> Result<Vec<String>> {
         ));
     }
     Ok(warnings)
+}
+
+pub fn discard_prefetched_update(path: &str) -> Result<()> {
+    let path = Path::new(path);
+    let temp_dir = std::env::temp_dir();
+    let id = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("modly-update-")?.strip_suffix(".jar"))
+        .context("Invalid prefetched update path")?;
+    if path.parent() != Some(temp_dir.as_path()) || Uuid::parse_str(id).is_err() {
+        bail!("Invalid prefetched update path");
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 struct InstanceMutationGuard(String);
@@ -171,11 +196,78 @@ fn test_failure(plan: &ChangePlan, after_install: bool) -> Result<()> {
 
 fn pack_truth(state: &AppState, instance_id: &str, game_dir: &str) -> Result<PackTruth> {
     let saved = state.db.list_mods(instance_id)?;
-    scan_pack_truth(instance_id, &Path::new(game_dir).join("mods"), &saved)
+    let instance = state
+        .db
+        .get_instance(instance_id)?
+        .context("Instance not found")?;
+    scan_pack_truth(
+        instance_id,
+        &Path::new(game_dir).join("mods"),
+        &saved,
+        LoaderKind::from_str(instance.loader.as_str()),
+    )
 }
 
 fn fingerprint(truth: &PackTruth) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(truth)?)))
+}
+
+fn file_stamp(mods_dir: &Path) -> Result<String> {
+    let mut files = scan_mods_directory(mods_dir)?
+        .into_iter()
+        .map(|path| -> Result<_> {
+            let metadata = fs::metadata(&path)?;
+            let modified = metadata
+                .modified()?
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default();
+            Ok((
+                path.to_string_lossy().to_string(),
+                metadata.len(),
+                modified.as_nanos(),
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    files.sort();
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&files)?)))
+}
+
+fn records_fingerprint(mut mods: Vec<ModFile>) -> Result<String> {
+    mods.sort_by(|left, right| left.file_path.cmp(&right.file_path));
+    let snapshot_fields = mods
+        .iter()
+        .map(|mod_file| {
+            (
+                &mod_file.file_path,
+                &mod_file.metadata,
+                &mod_file.categories,
+                &mod_file.related_mods,
+            )
+        })
+        .collect::<Vec<_>>();
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&snapshot_fields)?)
+    ))
+}
+
+fn save_truth_snapshot(state: &AppState, truth: &PackTruth, game_dir: &str) -> Result<()> {
+    let records = state.db.list_mods(&truth.instance_id)?;
+    state.db.save_pack_truth_snapshot(
+        &truth.instance_id,
+        &serde_json::to_string(truth)?,
+        &file_stamp(&Path::new(game_dir).join("mods"))?,
+        &records_fingerprint(records)?,
+    )
+}
+
+pub fn refresh_pack_truth_snapshot(state: &AppState, instance_id: &str) -> Result<()> {
+    let instance = state
+        .db
+        .get_instance(instance_id)?
+        .context("Instance not found")?;
+    let truth = pack_truth(state, instance_id, &instance.game_dir)?;
+    save_truth_snapshot(state, &truth, &instance.game_dir)
 }
 
 fn source_file_name(request: &ChangeRequest) -> Result<String> {
@@ -230,10 +322,14 @@ fn stage_source(request: &ChangeRequest, downloaded: Option<&[u8]>, id: &str) ->
     Ok(stage)
 }
 
-fn candidate_metadata(path: &Path, request: &ChangeRequest) -> Result<ModMetadata> {
+fn candidate_metadata(
+    path: &Path,
+    request: &ChangeRequest,
+    loader: LoaderKind,
+) -> Result<ModMetadata> {
     verify_archive(path).context("Candidate JAR is corrupt or unreadable")?;
-    let (mut metadata, _) =
-        parse_mod_jar_observed(path)?.context("Candidate JAR has no supported mod manifest")?;
+    let (mut metadata, _) = parse_mod_jar_observed_for_loader(path, loader)?
+        .context("Candidate JAR has no supported mod manifest")?;
     if metadata.mod_id.as_deref().is_none_or(str::is_empty) {
         bail!("Candidate manifest has no mod ID");
     }
@@ -252,8 +348,21 @@ pub fn preview_change(
         .db
         .get_instance(&request.instance_id)?
         .context("Instance not found")?;
-    let mods_dir = Path::new(&instance.game_dir).join("mods");
     let truth = pack_truth(state, &instance.id, &instance.game_dir)?;
+    preview_change_with_truth(state, request, downloaded, truth)
+}
+
+fn preview_change_with_truth(
+    state: &AppState,
+    request: ChangeRequest,
+    downloaded: Option<Vec<u8>>,
+    truth: PackTruth,
+) -> Result<ChangePlan> {
+    let instance = state
+        .db
+        .get_instance(&request.instance_id)?
+        .context("Instance not found")?;
+    let mods_dir = Path::new(&instance.game_dir).join("mods");
     let old_mod = match request.kind {
         ChangeKind::Add => {
             if request.target_mod_id.is_some() {
@@ -321,7 +430,11 @@ pub fn preview_change(
                 bail!("Target filename already exists: {}", dest.display());
             }
             let stage = stage_source(&request, downloaded.as_deref(), &id)?;
-            let parsed = candidate_metadata(&stage, &request);
+            let parsed = candidate_metadata(
+                &stage,
+                &request,
+                LoaderKind::from_str(instance.loader.as_str()),
+            );
             if parsed.is_err() {
                 let _ = fs::remove_file(&stage);
             }
@@ -428,6 +541,124 @@ pub fn preview_change(
         .map_err(|_| anyhow::anyhow!("Plan store unavailable"))?
         .insert(id, stored);
     Ok(plan)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkRemovalReview {
+    pub fingerprint: String,
+    pub items: Vec<BulkRemovalItem>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkRemovalItem {
+    pub old_file_path: String,
+    pub direct_dependents: Vec<String>,
+    pub transitive_dependents: Vec<Vec<String>>,
+}
+
+fn validate_bulk_removals(requests: &[ChangeRequest]) -> Result<&str> {
+    let first = requests.first().context("No mods selected")?;
+    let mut ids = HashSet::new();
+    for request in requests {
+        if request.kind != ChangeKind::Remove
+            || request.instance_id != first.instance_id
+            || request.source_path.is_some()
+            || request.download_url.is_some()
+            || !ids.insert(
+                request
+                    .target_mod_id
+                    .as_deref()
+                    .context("Target mod is required")?,
+            )
+        {
+            bail!("Bulk removal requires unique mods from one instance");
+        }
+    }
+    Ok(&first.instance_id)
+}
+
+pub fn preview_bulk_removals(
+    state: &AppState,
+    requests: Vec<ChangeRequest>,
+) -> Result<BulkRemovalReview> {
+    let instance_id = validate_bulk_removals(&requests)?.to_string();
+    let instance = state
+        .db
+        .get_instance(&instance_id)?
+        .context("Instance not found")?;
+    let saved = state.db.list_mods(&instance_id)?;
+    let current_files = file_stamp(&Path::new(&instance.game_dir).join("mods"))?;
+    let current_records = records_fingerprint(saved.clone())?;
+    let cached =
+        state
+            .db
+            .get_pack_truth_snapshot(&instance_id)?
+            .and_then(|(json, files, records)| {
+                (files == current_files && records == current_records)
+                    .then(|| serde_json::from_str::<PackTruth>(&json).ok())
+                    .flatten()
+            });
+    let truth = match cached {
+        Some(truth) => truth,
+        None => {
+            let truth = pack_truth(state, &instance_id, &instance.game_dir)?;
+            let _ = save_truth_snapshot(state, &truth, &instance.game_dir);
+            truth
+        }
+    };
+    let active: HashSet<&str> = truth
+        .mods
+        .iter()
+        .filter(|item| item.enabled)
+        .map(|item| item.file_path.as_str())
+        .collect();
+    let mut items = Vec::with_capacity(requests.len());
+    for request in requests {
+        let target_id = request
+            .target_mod_id
+            .as_deref()
+            .context("Target mod is required")?;
+        let mod_file = saved
+            .iter()
+            .find(|item| item.id == target_id)
+            .context("Target mod not found")?;
+        if mod_file.instance_id != instance_id {
+            bail!("Target mod belongs to another instance");
+        }
+        let target_path = Path::new(&mod_file.file_path).canonicalize()?;
+        let old_file_path = truth
+            .mods
+            .iter()
+            .find(|item| {
+                Path::new(&item.file_path).canonicalize().ok().as_ref() == Some(&target_path)
+            })
+            .map(|item| item.file_path.clone())
+            .context("Target JAR was not observed in this pack")?;
+        let dependent_paths = truth
+            .relationships_for(&old_file_path)
+            .required_dependent_paths
+            .into_iter()
+            .filter(|path| path.iter().all(|part| active.contains(part.as_str())))
+            .collect::<Vec<_>>();
+        items.push(BulkRemovalItem {
+            old_file_path,
+            direct_dependents: dependent_paths
+                .iter()
+                .filter(|path| path.len() == 2)
+                .filter_map(|path| path.last().cloned())
+                .collect(),
+            transitive_dependents: dependent_paths
+                .into_iter()
+                .filter(|path| path.len() > 2)
+                .collect(),
+        });
+    }
+    Ok(BulkRemovalReview {
+        fingerprint: fingerprint(&truth)?,
+        items,
+    })
 }
 
 pub fn discard_plan(id: &str) -> Result<()> {
@@ -626,7 +857,7 @@ pub fn apply_change(state: &AppState, id: &str) -> Result<ChangeApplyResult> {
         .remove(id)
         .context("Change plan expired or was already applied")?;
     let stage = stored.stage_path.clone();
-    let result = apply_stored_change(state, stored);
+    let result = apply_stored_change(state, stored, None);
     if let Some(stage) = stage {
         if let Err(error) = fs::remove_file(&stage) {
             let _ = state.db.append_log(
@@ -642,13 +873,20 @@ pub fn apply_change(state: &AppState, id: &str) -> Result<ChangeApplyResult> {
     result
 }
 
-fn apply_stored_change(state: &AppState, stored: StoredPlan) -> Result<ChangeApplyResult> {
+fn apply_stored_change(
+    state: &AppState,
+    stored: StoredPlan,
+    batch_before: Option<&PackTruth>,
+) -> Result<ChangeApplyResult> {
     let plan = &stored.plan;
     let instance = state
         .db
         .get_instance(&plan.instance_id)?
         .context("Instance not found")?;
-    let before = pack_truth(state, &plan.instance_id, &instance.game_dir)?;
+    let before = match batch_before {
+        Some(snapshot) => snapshot.clone(),
+        None => pack_truth(state, &plan.instance_id, &instance.game_dir)?,
+    };
     if fingerprint(&before)? != stored.fingerprint {
         bail!("Pack changed since preview; review a new plan");
     }
@@ -697,6 +935,7 @@ fn apply_stored_change(state: &AppState, stored: StoredPlan) -> Result<ChangeApp
         file_path: new.clone(),
         installed_at: chrono::Utc::now().to_rfc3339(),
         enabled: true,
+        to_be_deleted: stored.old_mod.as_ref().is_some_and(|old| old.to_be_deleted),
         hash_sha256: plan.source_sha256.clone(),
         source_url: stored
             .suggestion
@@ -764,7 +1003,21 @@ fn apply_stored_change(state: &AppState, stored: StoredPlan) -> Result<ChangeApp
             copy_to_pack_stage(source, part, hash)?;
             stage_copied = true;
         }
-        if fingerprint(&pack_truth(state, &plan.instance_id, &instance.game_dir)?)?
+        if batch_before.is_some() {
+            let actual: HashSet<_> =
+                scan_mods_directory(&Path::new(&instance.game_dir).join("mods"))?
+                    .into_iter()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .collect();
+            let expected: HashSet<_> = before
+                .mods
+                .iter()
+                .map(|item| item.file_path.clone())
+                .collect();
+            if actual != expected {
+                bail!("Pack files changed during bulk removal; review a new plan");
+            }
+        } else if fingerprint(&pack_truth(state, &plan.instance_id, &instance.game_dir)?)?
             != stored.fingerprint
         {
             bail!("Pack changed during staging; review a new plan");
@@ -784,7 +1037,15 @@ fn apply_stored_change(state: &AppState, stored: StoredPlan) -> Result<ChangeApp
             fs::remove_file(part).context("Could not remove staged link after install")?;
         }
         test_failure(plan, true)?;
-        let after = pack_truth(state, &plan.instance_id, &instance.game_dir)?;
+        let after = if batch_before.is_some() {
+            let mut after = before.clone();
+            after
+                .mods
+                .retain(|item| Some(item.file_path.as_str()) != plan.old_file_path.as_deref());
+            after
+        } else {
+            pack_truth(state, &plan.instance_id, &instance.game_dir)?
+        };
         verify_expected_files(
             &before,
             &after,
@@ -872,6 +1133,71 @@ fn apply_stored_change(state: &AppState, stored: StoredPlan) -> Result<ChangeApp
         backup_id: Some(plan.id.clone()),
         mod_file: new_mod,
     })
+}
+
+pub fn apply_bulk_removals(
+    state: &AppState,
+    requests: Vec<ChangeRequest>,
+    reviewed_fingerprint: &str,
+    mut progress: impl FnMut(usize, &str),
+    cancelled: impl Fn() -> bool,
+) -> Result<(usize, bool)> {
+    let instance_id = validate_bulk_removals(&requests)?.to_string();
+    let _guard = InstanceMutationGuard::acquire(&instance_id)?;
+    if cancelled() {
+        return Ok((0, true));
+    }
+    let instance = state
+        .db
+        .get_instance(&instance_id)?
+        .context("Instance not found")?;
+    let mut truth = pack_truth(state, &instance_id, &instance.game_dir)?;
+    if fingerprint(&truth)? != reviewed_fingerprint {
+        bail!("Pack changed since removal review; review the selected mods again");
+    }
+    let total = requests.len();
+    let mut completed = 0;
+    for request in requests {
+        if cancelled() {
+            break;
+        }
+        let target = state
+            .db
+            .get_mod_by_id(
+                request
+                    .target_mod_id
+                    .as_deref()
+                    .context("Target mod is required")?,
+            )?
+            .context("Target mod not found")?;
+        let name = target.file_name;
+        progress(completed, &name);
+        let plan = preview_change_with_truth(state, request, None, truth.clone())?;
+        let old_path = plan
+            .old_file_path
+            .clone()
+            .context("Removal target is missing")?;
+        let stored = plans()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Plan store unavailable"))?
+            .remove(&plan.id)
+            .context("Change plan expired")?;
+        apply_stored_change(state, stored, Some(&truth))?;
+        truth.mods.retain(|item| item.file_path != old_path);
+        truth
+            .relationships
+            .retain(|edge| edge.source_file_path != old_path);
+        completed += 1;
+        progress(completed, "");
+    }
+    let actual = pack_truth(state, &instance_id, &instance.game_dir)?;
+    if snapshot_files(&truth) != snapshot_files(&actual) {
+        bail!(
+            "Final bulk removal scan differs from expected files; inspect the instance and backups"
+        );
+    }
+    let _ = save_truth_snapshot(state, &actual, &instance.game_dir);
+    Ok((completed, completed < total))
 }
 
 pub fn list_change_history(state: &AppState, instance_id: &str) -> Result<Vec<ChangeBackup>> {
@@ -1116,8 +1442,9 @@ mod tests {
     use zip::ZipWriter;
 
     use super::{
-        apply_change, list_change_history, preview_change, restore_backup, InstanceMutationGuard,
-        TestFault, TEST_FAULTS,
+        apply_bulk_removals, apply_change, discard_prefetched_update, list_backups,
+        list_change_history, preview_bulk_removals, preview_change, records_fingerprint,
+        refresh_pack_truth_snapshot, restore_backup, InstanceMutationGuard, TestFault, TEST_FAULTS,
     };
     use crate::models::change_plan::{ChangeKind, ChangeRequest};
     use crate::models::instance::{CreateInstanceInput, LoaderType};
@@ -1190,6 +1517,7 @@ mod tests {
                 file_path: path.to_string_lossy().to_string(),
                 installed_at: "now".into(),
                 enabled: true,
+                to_be_deleted: false,
                 hash_sha256: Some(hash_file(path).unwrap()),
                 source_url: None,
                 metadata: Some(parse_mod_jar(path).unwrap()),
@@ -1205,6 +1533,15 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn prefetched_update_cleanup_accepts_only_owned_temp_files() {
+        let path = std::env::temp_dir().join(format!("modly-update-{}.jar", uuid::Uuid::new_v4()));
+        fs::write(&path, b"downloaded").unwrap();
+        discard_prefetched_update(path.to_str().unwrap()).unwrap();
+        assert!(!path.exists());
+        assert!(discard_prefetched_update("other.jar").is_err());
     }
 
     #[test]
@@ -1243,6 +1580,41 @@ mod tests {
             None
         )
         .is_err());
+    }
+
+    #[test]
+    fn add_from_another_instance_copies_without_moving_source() {
+        let f = Fixture::new();
+        let source = f.root.join("game/mods/shared.jar");
+        f.jar(&source, "shared", "1.0.0");
+        f.saved_mod(&source);
+        fs::create_dir_all(f.root.join("other/mods")).unwrap();
+        let destination = f
+            .state
+            .db
+            .create_instance(CreateInstanceInput {
+                name: "destination".into(),
+                game_dir: f.root.join("other").to_string_lossy().to_string(),
+                loader: LoaderType::Fabric,
+                mc_version: Some("1.20.1".into()),
+            })
+            .unwrap();
+        let mut request = f.request(ChangeKind::Add, None, Some(&source));
+        request.instance_id = destination.id.clone();
+
+        let plan = preview_change(&f.state, request, None).unwrap();
+        let result = apply_change(&f.state, &plan.id).unwrap();
+        let copied = f.root.join("other/mods/shared.jar");
+        assert!(result.verified);
+        assert_eq!(hash_file(&source).unwrap(), hash_file(&copied).unwrap());
+        assert!(source.exists());
+        let copied_record = result.mod_file.unwrap();
+        assert!(f
+            .state
+            .db
+            .get_mod_by_id(&copied_record.id)
+            .unwrap()
+            .is_some_and(|mod_file| mod_file.instance_id == destination.id));
     }
 
     #[test]
@@ -1347,6 +1719,150 @@ mod tests {
         );
         assert!(old.exists());
         assert!(f.state.db.get_mod_by_id(&id).unwrap().is_some());
+    }
+
+    #[test]
+    fn bulk_removal_reviews_once_and_keeps_separate_restorable_backups() {
+        let f = Fixture::new();
+        let first = f.root.join("game/mods/first.jar");
+        let second = f.root.join("game/mods/second.jar");
+        f.jar(&first, "first", "1.0.0");
+        f.jar(&second, "second", "1.0.0");
+        let first_id = f.saved_mod(&first);
+        let second_id = f.saved_mod(&second);
+        let requests = vec![
+            f.request(ChangeKind::Remove, Some(first_id.clone()), None),
+            f.request(ChangeKind::Remove, Some(second_id.clone()), None),
+        ];
+        let review = preview_bulk_removals(&f.state, requests.clone()).unwrap();
+        assert_eq!(review.items.len(), 2);
+        assert!(review.items[0].old_file_path.ends_with("first.jar"));
+        let mut progress = Vec::new();
+        let result = apply_bulk_removals(
+            &f.state,
+            requests,
+            &review.fingerprint,
+            |count, _| progress.push(count),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(result, (2, false));
+        assert_eq!(progress, vec![0, 1, 1, 2]);
+        assert!(!first.exists() && !second.exists());
+        let backups = list_backups(&f.state, &f.instance_id).unwrap();
+        assert_eq!(backups.len(), 2);
+        for backup in backups {
+            assert!(
+                restore_backup(&f.state, &f.instance_id, &backup.id)
+                    .unwrap()
+                    .verified
+            );
+        }
+        assert!(first.exists() && second.exists());
+        assert!(f.state.db.get_mod_by_id(&first_id).unwrap().is_some());
+        assert!(f.state.db.get_mod_by_id(&second_id).unwrap().is_some());
+    }
+
+    #[test]
+    fn bulk_removal_cancels_between_files() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let f = Fixture::new();
+        let first = f.root.join("game/mods/first.jar");
+        let second = f.root.join("game/mods/second.jar");
+        f.jar(&first, "first", "1.0.0");
+        f.jar(&second, "second", "1.0.0");
+        let first_id = f.saved_mod(&first);
+        let second_id = f.saved_mod(&second);
+        let requests = vec![
+            f.request(ChangeKind::Remove, Some(first_id), None),
+            f.request(ChangeKind::Remove, Some(second_id), None),
+        ];
+        let review = preview_bulk_removals(&f.state, requests.clone()).unwrap();
+        let stop = AtomicBool::new(false);
+        let result = apply_bulk_removals(
+            &f.state,
+            requests,
+            &review.fingerprint,
+            |count, _| {
+                if count == 1 {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            },
+            || stop.load(Ordering::Relaxed),
+        )
+        .unwrap();
+        assert_eq!(result, (1, true));
+        assert!(!first.exists() && second.exists());
+        assert_eq!(list_backups(&f.state, &f.instance_id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bulk_removal_rejects_files_changed_after_review() {
+        let f = Fixture::new();
+        let old = f.root.join("game/mods/example.jar");
+        f.jar(&old, "example", "1.0.0");
+        let id = f.saved_mod(&old);
+        let requests = vec![f.request(ChangeKind::Remove, Some(id), None)];
+        let review = preview_bulk_removals(&f.state, requests.clone()).unwrap();
+        f.jar(&old, "example", "2.0.0");
+        let error =
+            apply_bulk_removals(&f.state, requests, &review.fingerprint, |_, _| {}, || false)
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("changed since removal review"));
+        assert!(old.exists());
+        assert!(list_backups(&f.state, &f.instance_id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn removal_review_uses_saved_scan_and_refreshes_changed_files() {
+        let f = Fixture::new();
+        let old = f.root.join("game/mods/example.jar");
+        f.jar(&old, "example", "1.0.0");
+        let id = f.saved_mod(&old);
+        let requests = vec![f.request(ChangeKind::Remove, Some(id), None)];
+        refresh_pack_truth_snapshot(&f.state, &f.instance_id).unwrap();
+        let saved = f.state.db.get_pack_truth_snapshot(&f.instance_id).unwrap();
+        assert!(saved.is_some());
+        let first = preview_bulk_removals(&f.state, requests.clone()).unwrap();
+        let before_mark =
+            records_fingerprint(f.state.db.list_mods(&f.instance_id).unwrap()).unwrap();
+        f.state
+            .db
+            .set_mod_deletion_mark(
+                &f.instance_id,
+                &[requests[0].target_mod_id.clone().unwrap()],
+                true,
+            )
+            .unwrap();
+        let after_mark =
+            records_fingerprint(f.state.db.list_mods(&f.instance_id).unwrap()).unwrap();
+        assert_eq!(before_mark, after_mark);
+        assert_eq!(
+            first.fingerprint,
+            preview_bulk_removals(&f.state, requests.clone())
+                .unwrap()
+                .fingerprint
+        );
+        f.jar(&old, "example", "2.0.0");
+        let refreshed = preview_bulk_removals(&f.state, requests.clone()).unwrap();
+        assert_ne!(first.fingerprint, refreshed.fingerprint);
+        let added = f.root.join("game/mods/added.jar");
+        f.jar(&added, "added", "1.0.0");
+        let with_new_mod = preview_bulk_removals(&f.state, requests.clone()).unwrap();
+        assert_ne!(refreshed.fingerprint, with_new_mod.fingerprint);
+        assert_eq!(
+            apply_bulk_removals(
+                &f.state,
+                requests,
+                &with_new_mod.fingerprint,
+                |_, _| {},
+                || false
+            )
+            .unwrap(),
+            (1, false)
+        );
+        assert!(added.exists());
     }
 
     #[test]

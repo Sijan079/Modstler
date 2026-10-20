@@ -5,13 +5,13 @@ use zip::ZipArchive;
 
 use anyhow::Result;
 
-use crate::models::mod_metadata::ModFile;
+use crate::models::mod_metadata::{LoaderKind, ModFile};
 use crate::models::pack_truth::{
     DeclaredRelationship, ObservedMod, PackArchiveIssue, PackTruth, ParseStatus,
     ProviderEnrichment, RelationshipResolution, UserAnnotation,
 };
 use crate::services::hash_service::hash_file;
-use crate::services::mod_parser::parse_mod_jar_observed;
+use crate::services::mod_parser::parse_mod_jar_observed_for_loader;
 use crate::services::scanner::scan_mods_directory;
 
 pub fn verify_archive(path: &Path) -> Result<()> {
@@ -46,6 +46,7 @@ pub fn scan_pack_truth(
     instance_id: &str,
     mods_dir: &Path,
     saved_mods: &[ModFile],
+    loader: LoaderKind,
 ) -> Result<PackTruth> {
     let saved_by_path = saved_mods
         .iter()
@@ -61,7 +62,7 @@ pub fn scan_pack_truth(
             .unwrap_or_default();
         let saved = saved_by_path.get(file_path.as_str()).copied();
         let (observed, manifest_path, parse_status, parse_error) =
-            match parse_mod_jar_observed(&path) {
+            match parse_mod_jar_observed_for_loader(&path, loader) {
                 Ok(Some((metadata, manifest))) => (
                     Some(metadata),
                     Some(manifest.to_string()),
@@ -240,6 +241,7 @@ mod tests {
             file_path: path.to_string_lossy().to_string(),
             installed_at: "saved".to_string(),
             enabled: true,
+            to_be_deleted: false,
             hash_sha256: None,
             source_url: None,
             metadata: Some(metadata),
@@ -332,9 +334,9 @@ mod tests {
             saved_mod(&fabric, provider_metadata),
             saved_mod(&forge, user_metadata),
         ];
-        let first =
-            scan_pack_truth("fixture-pack", &mods_dir, &saved).expect("fixture pack should scan");
-        let second = scan_pack_truth("fixture-pack", &mods_dir, &saved)
+        let first = scan_pack_truth("fixture-pack", &mods_dir, &saved, LoaderKind::Unknown)
+            .expect("fixture pack should scan");
+        let second = scan_pack_truth("fixture-pack", &mods_dir, &saved, LoaderKind::Unknown)
             .expect("unchanged fixture pack should rescan");
         assert_eq!(
             serde_json::to_value(&first).unwrap(),

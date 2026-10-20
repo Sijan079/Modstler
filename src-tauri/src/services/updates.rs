@@ -1,26 +1,30 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use reqwest::header::USER_AGENT;
 use reqwest::Client;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::sync::OnceLock;
+use uuid::Uuid;
 
 use crate::models::instance::Instance;
-use crate::models::mod_metadata::{LoaderKind, ModFile};
+use crate::models::mod_metadata::{LoaderKind, ModFile, ModSide};
 use crate::models::updates::{
     ModrinthProjectDetails, ModrinthProjectSummary, SuggestionVersionOption, UpdateCandidate,
     UpdateFile, UpdateItemType, UpdateMatchConfidence, UpdateRow, UpdateStatus,
 };
 
 const MODRINTH_API: &str = "https://api.modrinth.com/v2";
+static DOWNLOAD_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn download_client() -> &'static Client {
+    DOWNLOAD_CLIENT.get_or_init(Client::new)
+}
 
 pub struct UpdateService {
     client: Client,
-}
-
-/// Verified metadata for one installed file, resolved solely by its SHA-256 hash.
-#[derive(Debug, Clone)]
-pub struct ModrinthFileProjectMatch {
-    pub project: ModrinthProjectSummary,
-    pub version_id: String,
-    pub version_number: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,8 @@ pub struct ModrinthVersion {
     pub changelog: Option<String>,
     pub game_versions: Vec<String>,
     pub loaders: Vec<String>,
+    #[serde(default)]
+    pub environment: Option<String>,
     pub files: Vec<ModrinthFile>,
 }
 
@@ -121,26 +127,25 @@ impl Default for UpdateService {
 }
 
 impl UpdateService {
-    /// Resolves a project only when a file's SHA-256 has an exact Modrinth match.
-    /// Unlike update checking, this deliberately never falls back to text search.
-    pub async fn project_by_file_hash(
+    /// Resolve installed files by exact SHA-512 matches, without filename search.
+    pub async fn versions_by_file_hashes(
         &self,
-        hash: &str,
-    ) -> Result<Option<ModrinthFileProjectMatch>> {
-        let Some(version) = self.version_by_hash(hash).await? else {
-            return Ok(None);
-        };
-
-        Ok(self
-            .get_projects(&[version.project_id.clone()])
-            .await?
-            .into_iter()
-            .find(|project| project.project_id == version.project_id)
-            .map(|project| ModrinthFileProjectMatch {
-                project,
-                version_id: version.id,
-                version_number: version.version_number,
-            }))
+        hashes: &[String],
+    ) -> Result<HashMap<String, ModrinthVersion>> {
+        let mut matches = HashMap::new();
+        for batch in hashes.chunks(100) {
+            let found: HashMap<String, ModrinthVersion> = self
+                .client
+                .post(format!("{MODRINTH_API}/version_files"))
+                .json(&serde_json::json!({ "hashes": batch, "algorithm": "sha512" }))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            matches.extend(found);
+        }
+        Ok(matches)
     }
 
     pub async fn get_projects(
@@ -470,6 +475,17 @@ impl UpdateService {
 }
 
 impl ModrinthVersion {
+    pub fn installation_side(&self) -> Option<ModSide> {
+        match self.environment.as_deref()? {
+            "client_only" | "client_only_server_optional" => Some(ModSide::Client),
+            "server_only" | "server_only_client_optional" | "dedicated_server_only" => {
+                Some(ModSide::Server)
+            }
+            "client_and_server" => Some(ModSide::Both),
+            _ => None,
+        }
+    }
+
     fn primary_file(&self) -> Option<&ModrinthFile> {
         self.files
             .iter()
@@ -575,11 +591,9 @@ pub fn extract_modrinth_project_id(value: &str) -> Option<String> {
 }
 
 pub async fn download_bytes(url: &str) -> Result<Vec<u8>> {
-    let client = Client::builder()
-        .user_agent("ModpackManager/0.1.0 (local update downloader)")
-        .build()?;
-    Ok(client
+    Ok(download_client()
         .get(url)
+        .header(USER_AGENT, "ModpackManager/0.1.0 (local update downloader)")
         .send()
         .await
         .with_context(|| format!("Failed to download {url}"))?
@@ -587,6 +601,41 @@ pub async fn download_bytes(url: &str) -> Result<Vec<u8>> {
         .bytes()
         .await?
         .to_vec())
+}
+
+pub async fn prefetch_update_file(url: &str, expected_sha256: Option<&str>) -> Result<String> {
+    let mut response = download_client()
+        .get(url)
+        .header(USER_AGENT, "ModpackManager/0.1.0 (local update downloader)")
+        .send()
+        .await
+        .with_context(|| format!("Failed to download {url}"))?
+        .error_for_status()?;
+    let path = std::env::temp_dir().join(format!("modly-update-{}.jar", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    let result = async {
+        let mut hash = Sha256::new();
+        while let Some(chunk) = response.chunk().await? {
+            file.write_all(&chunk)?;
+            hash.update(&chunk);
+        }
+        if let Some(expected) = expected_sha256 {
+            if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected) {
+                bail!("Downloaded JAR does not match expected SHA-256 hash");
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = result {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(path.to_string_lossy().to_string())
 }
 
 fn cleaned_search_query(value: &str) -> String {
@@ -669,6 +718,26 @@ fn error_row(
 mod tests {
     use super::*;
 
+    #[test]
+    fn classifies_only_clear_modrinth_installation_sides() {
+        let mut candidate = version("id", "1.0", "2026-01-01T00:00:00Z", &[], &[]);
+        for (environment, expected) in [
+            ("client_only", Some(ModSide::Client)),
+            ("client_only_server_optional", Some(ModSide::Client)),
+            ("server_only", Some(ModSide::Server)),
+            ("server_only_client_optional", Some(ModSide::Server)),
+            ("dedicated_server_only", Some(ModSide::Server)),
+            ("client_and_server", Some(ModSide::Both)),
+            ("client_or_server", None),
+            ("client_or_server_prefers_both", None),
+            ("singleplayer_only", None),
+            ("unknown", None),
+        ] {
+            candidate.environment = Some(environment.to_string());
+            assert_eq!(candidate.installation_side(), expected, "{environment}");
+        }
+    }
+
     fn version(
         id: &str,
         number: &str,
@@ -687,6 +756,7 @@ mod tests {
                 .map(|value| value.to_string())
                 .collect(),
             loaders: loaders.iter().map(|value| value.to_string()).collect(),
+            environment: None,
             files: vec![ModrinthFile {
                 url: "https://cdn.modrinth.com/sodium.jar".to_string(),
                 filename: format!("sodium-{number}.jar"),

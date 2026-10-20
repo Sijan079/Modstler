@@ -6,6 +6,7 @@ pub struct InstanceCategory {
     pub id: String,
     pub instance_id: String,
     pub name: String,
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,6 +14,7 @@ pub struct InstanceCategory {
 pub struct CreateCategoryInput {
     pub instance_id: String,
     pub name: String,
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

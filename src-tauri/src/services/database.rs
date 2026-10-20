@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS mods (
     file_path TEXT NOT NULL,
     installed_at TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
+    to_be_deleted INTEGER NOT NULL DEFAULT 0,
     hash_sha256 TEXT,
     source_url TEXT,
     metadata_json TEXT,
@@ -87,6 +89,7 @@ CREATE TABLE IF NOT EXISTS instance_categories (
     id TEXT PRIMARY KEY NOT NULL,
     instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
+    color TEXT,
     UNIQUE(instance_id, name)
 );
 
@@ -139,6 +142,13 @@ CREATE TABLE IF NOT EXISTS update_checks (
     instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
     checked_at TEXT NOT NULL,
     rows_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pack_truth_snapshots (
+    instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+    truth_json TEXT NOT NULL,
+    files_fingerprint TEXT NOT NULL,
+    records_fingerprint TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS scout_targets (
@@ -235,6 +245,12 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str)
     Ok(())
 }
 
+fn valid_category_color(color: &str) -> bool {
+    color.len() == 7
+        && color.starts_with('#')
+        && color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
 fn reset_legacy_mod_side_defaults(conn: &Connection) -> Result<()> {
     let already_reset: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'reset_mod_side_defaults_v1')",
@@ -292,6 +308,16 @@ impl Database {
         ensure_column(&conn, "instances", "data_packs_path", "TEXT")?;
         ensure_column(&conn, "instances", "config_path", "TEXT")?;
         ensure_column(&conn, "mods", "source_url", "TEXT")?;
+        ensure_column(&conn, "mods", "to_be_deleted", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column(&conn, "instance_categories", "color", "TEXT")?;
+        conn.execute_batch(
+            "UPDATE instance_categories SET color = CASE ((rowid - 1) % 8)
+                WHEN 0 THEN '#3b82f6' WHEN 1 THEN '#a855f7'
+                WHEN 2 THEN '#22c55e' WHEN 3 THEN '#f59e0b'
+                WHEN 4 THEN '#ef4444' WHEN 5 THEN '#06b6d4'
+                WHEN 6 THEN '#ec4899' ELSE '#84cc16' END
+             WHERE color IS NULL",
+        )?;
         ensure_column(&conn, "mods", "installed_at", "TEXT NOT NULL DEFAULT ''")?;
         conn.execute(
             "UPDATE mods SET installed_at = COALESCE(NULLIF(installed_at, ''), CURRENT_TIMESTAMP)",
@@ -722,13 +748,37 @@ impl Database {
         let mods = {
             let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut stmt = conn.prepare(
-                "SELECT id, instance_id, file_name, file_path, installed_at, enabled, hash_sha256, source_url, metadata_json
+                "SELECT id, instance_id, file_name, file_path, installed_at, enabled, hash_sha256, source_url, metadata_json, to_be_deleted
                  FROM mods WHERE instance_id = ?1 ORDER BY file_name",
             )?;
             let rows = stmt.query_map(params![instance_id], |row| Self::row_to_mod_file(row))?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
         self.attach_mod_details(mods)
+    }
+
+    pub fn remove_unscanned_mods(
+        &self,
+        instance_id: &str,
+        scanned_paths: &HashSet<String>,
+    ) -> Result<usize> {
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let stale_ids = {
+            let mut stmt = conn.prepare("SELECT id, file_path FROM mods WHERE instance_id = ?1")?;
+            let rows = stmt.query_map(params![instance_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter_map(|(id, path)| (!scanned_paths.contains(&path)).then_some(id))
+                .collect::<Vec<_>>()
+        };
+        let tx = conn.transaction()?;
+        for id in &stale_ids {
+            tx.execute("DELETE FROM mods WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        Ok(stale_ids.len())
     }
 
     fn row_to_mod_file(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModFile> {
@@ -743,6 +793,7 @@ impl Database {
             file_path: row.get(3)?,
             installed_at: row.get(4)?,
             enabled: row.get::<_, i32>(5)? != 0,
+            to_be_deleted: row.get::<_, i32>(9)? != 0,
             hash_sha256: row.get(6)?,
             source_url: row.get(7)?,
             metadata,
@@ -757,7 +808,7 @@ impl Database {
         }
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut categories_stmt = conn.prepare(
-            "SELECT mct.mod_id, ic.id, ic.instance_id, ic.name
+            "SELECT mct.mod_id, ic.id, ic.instance_id, ic.name, ic.color
              FROM mod_category_tags mct
              JOIN instance_categories ic ON ic.id = mct.category_id
              WHERE mct.mod_id = ?1
@@ -777,6 +828,7 @@ impl Database {
                         id: row.get(1)?,
                         instance_id: row.get(2)?,
                         name: row.get(3)?,
+                        color: row.get(4)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -797,7 +849,7 @@ impl Database {
         let mod_file = {
             let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut stmt = conn.prepare(
-                "SELECT id, instance_id, file_name, file_path, installed_at, enabled, hash_sha256, source_url, metadata_json
+                "SELECT id, instance_id, file_name, file_path, installed_at, enabled, hash_sha256, source_url, metadata_json, to_be_deleted
                  FROM mods WHERE instance_id = ?1 AND file_path = ?2",
             )?;
             let mut rows =
@@ -814,7 +866,7 @@ impl Database {
         let mod_file = {
             let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut stmt = conn.prepare(
-                "SELECT id, instance_id, file_name, file_path, installed_at, enabled, hash_sha256, source_url, metadata_json
+                "SELECT id, instance_id, file_name, file_path, installed_at, enabled, hash_sha256, source_url, metadata_json, to_be_deleted
                  FROM mods WHERE id = ?1",
             )?;
             let mut rows = stmt.query_map(params![mod_id], Self::row_to_mod_file)?;
@@ -1292,7 +1344,7 @@ impl Database {
         }
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT mst.suggestion_id, ic.id, ic.instance_id, ic.name
+            "SELECT mst.suggestion_id, ic.id, ic.instance_id, ic.name, ic.color
              FROM mod_suggestion_category_tags mst
              JOIN instance_categories ic ON ic.id = mst.category_id
              WHERE mst.suggestion_id = ?1
@@ -1305,6 +1357,7 @@ impl Database {
                         id: row.get(1)?,
                         instance_id: row.get(2)?,
                         name: row.get(3)?,
+                        color: row.get(4)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1447,7 +1500,7 @@ impl Database {
     pub fn list_categories(&self, instance_id: &str) -> Result<Vec<InstanceCategory>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT id, instance_id, name FROM instance_categories
+            "SELECT id, instance_id, name, color FROM instance_categories
              WHERE instance_id = ?1 ORDER BY name",
         )?;
         let rows = stmt
@@ -1456,6 +1509,7 @@ impl Database {
                     id: row.get(0)?,
                     instance_id: row.get(1)?,
                     name: row.get(2)?,
+                    color: row.get(3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1464,8 +1518,9 @@ impl Database {
 
     pub fn get_category_by_id(&self, category_id: &str) -> Result<Option<InstanceCategory>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut stmt =
-            conn.prepare("SELECT id, instance_id, name FROM instance_categories WHERE id = ?1")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, instance_id, name, color FROM instance_categories WHERE id = ?1",
+        )?;
         let mut rows = stmt.query(params![category_id])?;
         rows.next()?
             .map(|row| {
@@ -1473,6 +1528,7 @@ impl Database {
                     id: row.get(0)?,
                     instance_id: row.get(1)?,
                     name: row.get(2)?,
+                    color: row.get(3)?,
                 })
             })
             .transpose()
@@ -1483,19 +1539,42 @@ impl Database {
         if name.is_empty() {
             anyhow::bail!("Category name cannot be empty");
         }
+        if input
+            .color
+            .as_deref()
+            .is_some_and(|color| !valid_category_color(color))
+        {
+            anyhow::bail!("Category color must be a six-digit hex color");
+        }
         let id = Uuid::new_v4().to_string();
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let instance_id = input.instance_id.clone();
         let display_name = name.clone();
         conn.execute(
-            "INSERT INTO instance_categories (id, instance_id, name) VALUES (?1, ?2, ?3)",
-            params![id, instance_id, display_name],
+            "INSERT INTO instance_categories (id, instance_id, name, color) VALUES (?1, ?2, ?3, ?4)",
+            params![id, instance_id, display_name, input.color],
         )?;
         Ok(InstanceCategory {
             id,
             instance_id: input.instance_id,
             name,
+            color: input.color,
         })
+    }
+
+    pub fn update_category_color(&self, category_id: &str, color: &str) -> Result<()> {
+        if !valid_category_color(color) {
+            anyhow::bail!("Category color must be a six-digit hex color");
+        }
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let changed = conn.execute(
+            "UPDATE instance_categories SET color = ?1 WHERE id = ?2",
+            params![color, category_id],
+        )?;
+        if changed == 0 {
+            anyhow::bail!("Category not found");
+        }
+        Ok(())
     }
 
     pub fn delete_category(&self, input: &DeleteCategoryInput) -> Result<()> {
@@ -1573,6 +1652,44 @@ impl Database {
         conn.execute(
             "UPDATE mods SET enabled = ?1 WHERE id = ?2",
             params![enabled as i32, mod_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_mod_deletion_mark(
+        &self,
+        instance_id: &str,
+        mod_ids: &[String],
+        marked: bool,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let tx = conn.transaction()?;
+        for id in mod_ids {
+            let updated = tx.execute(
+                "UPDATE mods SET to_be_deleted = ?1 WHERE id = ?2 AND instance_id = ?3",
+                params![marked as i32, id, instance_id],
+            )?;
+            if updated != 1 {
+                anyhow::bail!("Mod not found in selected instance: {id}");
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_mod_file_state(&self, mod_id: &str, file_path: &str, enabled: bool) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "UPDATE mods SET file_path = ?1, file_name = ?2, enabled = ?3 WHERE id = ?4",
+            params![
+                file_path,
+                std::path::Path::new(file_path)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy(),
+                enabled as i32,
+                mod_id
+            ],
         )?;
         Ok(())
     }
@@ -1663,6 +1780,41 @@ impl Database {
                 checked_at: row.get(1)?,
                 rows: update_rows,
             })
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub fn save_pack_truth_snapshot(
+        &self,
+        instance_id: &str,
+        truth_json: &str,
+        files_fingerprint: &str,
+        records_fingerprint: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO pack_truth_snapshots (instance_id, truth_json, files_fingerprint, records_fingerprint)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(instance_id) DO UPDATE SET
+               truth_json = excluded.truth_json,
+               files_fingerprint = excluded.files_fingerprint,
+               records_fingerprint = excluded.records_fingerprint",
+            params![instance_id, truth_json, files_fingerprint, records_fingerprint],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_pack_truth_snapshot(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<(String, String, String)>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT truth_json, files_fingerprint, records_fingerprint
+             FROM pack_truth_snapshots WHERE instance_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![instance_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?;
         Ok(rows.next().transpose()?)
     }
@@ -1819,8 +1971,8 @@ impl Database {
                     .transpose()?;
                 tx.execute(
                     "INSERT INTO mods (id, instance_id, file_name, file_path, installed_at,
-                     enabled, hash_sha256, source_url, metadata_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     enabled, hash_sha256, source_url, metadata_json, to_be_deleted)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         old.id,
                         old.instance_id,
@@ -1830,7 +1982,8 @@ impl Database {
                         old.enabled as i32,
                         old.hash_sha256,
                         old.source_url,
-                        metadata_json
+                        metadata_json,
+                        old.to_be_deleted as i32
                     ],
                 )?;
                 for category in &old.categories {
@@ -2277,12 +2430,14 @@ mod tests {
             .create_category(CreateCategoryInput {
                 instance_id: instance.id.clone(),
                 name: "Source".to_string(),
+                color: None,
             })
             .expect("source category should be created");
         let target = db
             .create_category(CreateCategoryInput {
                 instance_id: instance.id.clone(),
                 name: "Target".to_string(),
+                color: None,
             })
             .expect("target category should be created");
 
@@ -2308,6 +2463,65 @@ mod tests {
         (instance.id, source.id, target.id, "mod-a".to_string())
     }
 
+    #[test]
+    fn category_color_updates_are_reflected_on_attached_mods() {
+        let db = test_db();
+        let (instance_id, category_id, _, mod_id) = seed_category_fixture(&db);
+
+        db.update_category_color(&category_id, "#22c55e").unwrap();
+        assert_eq!(
+            db.list_categories(&instance_id)
+                .unwrap()
+                .into_iter()
+                .find(|category| category.id == category_id)
+                .unwrap()
+                .color
+                .as_deref(),
+            Some("#22c55e")
+        );
+        assert_eq!(
+            db.list_mods(&instance_id)
+                .unwrap()
+                .into_iter()
+                .find(|mod_file| mod_file.id == mod_id)
+                .unwrap()
+                .categories[0]
+                .color
+                .as_deref(),
+            Some("#22c55e")
+        );
+        assert!(db
+            .update_category_color(&category_id, "not-a-color")
+            .is_err());
+    }
+
+    #[test]
+    fn existing_categories_receive_colors_on_database_open() {
+        let dir = std::env::temp_dir().join(format!("modly-category-migration-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join("modpack_manager.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE instance_categories (
+                id TEXT PRIMARY KEY NOT NULL,
+                instance_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                UNIQUE(instance_id, name)
+             );
+             INSERT INTO instance_categories (id, instance_id, name)
+             VALUES ('old-category', 'old-instance', 'Old category');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = Database::new(dir).unwrap();
+        assert_eq!(
+            db.list_categories("old-instance").unwrap()[0]
+                .color
+                .as_deref(),
+            Some("#3b82f6")
+        );
+    }
+
     fn insert_mod(db: &Database, instance_id: &str, mod_id: &str, file_name: &str) {
         let conn = db.conn.lock().expect("lock should work");
         conn.execute(
@@ -2325,6 +2539,78 @@ mod tests {
 
     fn insert_mod_with_metadata(db: &Database, mod_file: &ModFile) {
         db.upsert_mod(mod_file).expect("mod should upsert");
+    }
+
+    #[test]
+    fn removes_only_unscanned_mod_rows_in_selected_instance() {
+        let db = test_db();
+        let first = db
+            .create_instance(CreateInstanceInput {
+                name: "Scanned pack".into(),
+                game_dir: "C:\\scanned-pack".into(),
+                loader: LoaderType::Fabric,
+                mc_version: None,
+            })
+            .unwrap();
+        let second = db
+            .create_instance(CreateInstanceInput {
+                name: "Other pack".into(),
+                game_dir: "C:\\other-pack".into(),
+                loader: LoaderType::Fabric,
+                mc_version: None,
+            })
+            .unwrap();
+        insert_mod(&db, &first.id, "kept", "kept.jar");
+        insert_mod(&db, &first.id, "stale", "old.jar");
+        insert_mod(&db, &second.id, "other", "old.jar");
+
+        let scanned_paths = HashSet::from([r"C:\test-instance\mods\kept.jar".to_string()]);
+        assert_eq!(
+            db.remove_unscanned_mods(&first.id, &scanned_paths).unwrap(),
+            1
+        );
+        assert_eq!(
+            db.list_mods(&first.id)
+                .unwrap()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["kept"]
+        );
+        assert_eq!(db.list_mods(&second.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deletion_mark_survives_rescan_and_enabled_file_rename() {
+        let db = test_db();
+        let instance = db
+            .create_instance(CreateInstanceInput {
+                name: "Marked pack".into(),
+                game_dir: "C:\\marked-pack".into(),
+                loader: LoaderType::Fabric,
+                mc_version: None,
+            })
+            .unwrap();
+        insert_mod(&db, &instance.id, "marked", "marked.jar");
+        let id = "marked".to_string();
+        db.set_mod_deletion_mark(&instance.id, &[id.clone()], true)
+            .unwrap();
+        let mod_file = db.get_mod_by_id(&id).unwrap().unwrap();
+        assert!(mod_file.to_be_deleted);
+
+        db.upsert_mod(&mod_file).unwrap();
+        let disabled_path = r"C:\test-instance\mods\marked.jar.disabled";
+        db.set_mod_file_state(&id, disabled_path, false).unwrap();
+        let saved = db.get_mod_by_id(&id).unwrap().unwrap();
+        assert!(saved.to_be_deleted);
+        assert!(!saved.enabled);
+        assert_eq!(saved.file_path, disabled_path);
+        assert_eq!(saved.file_name, "marked.jar.disabled");
+
+        assert!(db
+            .set_mod_deletion_mark("other-instance", &[id], false)
+            .is_err());
+        assert!(db.get_mod_by_id("marked").unwrap().unwrap().to_be_deleted);
     }
 
     fn seed_relationship_fixture(db: &Database) -> (String, String, String, String, String) {
@@ -2735,6 +3021,7 @@ mod tests {
                 file_path: "C:\\detected-instance\\mods\\source.jar".to_string(),
                 installed_at: "now".to_string(),
                 enabled: true,
+                to_be_deleted: false,
                 hash_sha256: None,
                 source_url: None,
                 metadata: Some(ModMetadata {
@@ -2770,6 +3057,7 @@ mod tests {
                 file_path: "C:\\detected-instance\\mods\\target.jar".to_string(),
                 installed_at: "now".to_string(),
                 enabled: true,
+                to_be_deleted: false,
                 hash_sha256: None,
                 source_url: None,
                 metadata: Some(ModMetadata {
@@ -2798,6 +3086,7 @@ mod tests {
             file_path: "C:\\detected-instance\\mods\\manual-target.jar".to_string(),
             installed_at: "now".to_string(),
             enabled: true,
+            to_be_deleted: false,
             hash_sha256: None,
             source_url: None,
             metadata: None,

@@ -3,6 +3,7 @@ use std::path::Path;
 use tauri::command;
 
 use crate::models::crash::CrashAnalysis;
+use crate::models::mod_metadata::LoaderKind;
 use crate::services::change_plan::list_change_history;
 use crate::services::crash::{analyze, fingerprint, read_report, snapshot_current};
 use crate::services::pack_truth::scan_pack_truth;
@@ -31,6 +32,7 @@ pub async fn analyze_crash_report(
                 &instance_id,
                 &Path::new(&instance.game_dir).join("mods"),
                 &saved_mods,
+                LoaderKind::from_str(instance.loader.as_str()),
             )
             .map_err(|error| error.to_string())?;
             let key = fingerprint(&report, &source_path, &instance, &backups, &truth)

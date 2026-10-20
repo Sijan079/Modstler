@@ -21,6 +21,18 @@ export function useCreateCategory() {
   });
 }
 
+export function useUpdateCategoryColor() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ categoryId, color }: { categoryId: string; color: string }) => api.categories.updateColor(categoryId, color),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["categories"] });
+      qc.invalidateQueries({ queryKey: ["mods"] });
+      qc.invalidateQueries({ queryKey: ["mod-suggestions"] });
+    },
+  });
+}
+
 export function useDeleteCategory() {
   const qc = useQueryClient();
   return useMutation({

@@ -3,6 +3,7 @@ import type { Instance, ModFile, ModLoaderKind, ModSide } from "@/lib/types";
 import { formatLoader } from "@/lib/utils";
 
 export type ModStatusFilter = "all" | "enabled" | "disabled";
+export type ModDeletionFilter = "all" | "marked" | "unmarked";
 export type ModSortOption = "nameAsc" | "nameDesc" | "installedNewest" | "installedOldest";
 
 export interface ModListFilters {
@@ -10,6 +11,7 @@ export interface ModListFilters {
   loader: ModLoaderKind | "all";
   side: ModSide | "all";
   status: ModStatusFilter;
+  deletion: ModDeletionFilter;
   sort: ModSortOption;
 }
 
@@ -69,6 +71,12 @@ export function filterMods(
     result = result.filter((m) => m.enabled);
   } else if (filters.status === "disabled") {
     result = result.filter((m) => !m.enabled);
+  }
+
+  if (filters.deletion === "marked") {
+    result = result.filter((m) => m.toBeDeleted);
+  } else if (filters.deletion === "unmarked") {
+    result = result.filter((m) => !m.toBeDeleted);
   }
 
   if (filters.loader !== "all") {

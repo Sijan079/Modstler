@@ -11,6 +11,7 @@ import {
   ScanSearch,
   Settings,
   TerminalSquare,
+  Workflow,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -36,6 +37,7 @@ const navGroups = [
   {
     label: "System",
     items: [
+      { to: "/workers", icon: Workflow, label: "Workers" },
       { to: "/configs", icon: FileCog, label: "Configs" },
       { to: "/settings", icon: Settings, label: "Settings" },
     ],

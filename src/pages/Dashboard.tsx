@@ -28,9 +28,11 @@ import { PageShell } from "@/components/layout/PageShell";
 import { PackOverview } from "@/components/dashboard/PackOverview";
 import { useCategories } from "@/hooks/useCategories";
 import { useInstances } from "@/hooks/useInstances";
-import { useCheckModIntegrity, useLatestModIntegrityAudit, useMods } from "@/hooks/useMods";
+import { useLatestModIntegrityAudit, useMods } from "@/hooks/useMods";
 import { usePacks } from "@/hooks/usePacks";
 import { useAppStore } from "@/store/app";
+import { startModAuditJob, useModAuditJob } from "@/store/mod-audit-job";
+import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { api } from "@/lib/api";
 import { buildExportDefaultPath } from "@/lib/export-paths";
 import { getResolvedConfigPath } from "@/lib/instance-paths";
@@ -61,7 +63,8 @@ export function DashboardPage() {
   const { data: resourcePacks = [], isLoading: resourcePacksLoading } = usePacks(instanceId, "resourcePack");
   const { data: shaderPacks = [], isLoading: shaderPacksLoading } = usePacks(instanceId, "shaderPack");
   const { data: datapacks = [], isLoading: datapacksLoading } = usePacks(instanceId, "datapack");
-  const integrityMutation = useCheckModIntegrity();
+  const auditRunning = useModAuditJob((job) => job.status === "running");
+  const activeModChangeJob = useModChangeJobLock((job) => job.activeJob);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const resolvedConfigPath = selectedInstance
     ? getResolvedConfigPath(selectedInstance)
@@ -99,7 +102,7 @@ export function DashboardPage() {
         api.scan.path(instance.gameDir),
       ]);
       if (settings.autoAuditAfterScan) {
-        await api.mods.checkIntegrity(instance.id);
+        startModAuditJob(instance.id, queryClient);
       }
     },
     onSuccess: async (_, instance) => {
@@ -254,12 +257,12 @@ export function DashboardPage() {
                   </Button>
                   <Button
                     variant="outline"
-                    onClick={() => integrityMutation.mutate(selectedInstance.id)}
-                    disabled={integrityMutation.isPending || mods.length === 0}
+                    onClick={() => startModAuditJob(selectedInstance.id, queryClient)}
+                    disabled={!!activeModChangeJob || mods.length === 0}
                   >
                     <ShieldCheck
                       className={`h-4 w-4 ${
-                        integrityMutation.isPending ? "animate-spin" : ""
+                        auditRunning ? "animate-spin" : ""
                       }`}
                     />
                     Audit

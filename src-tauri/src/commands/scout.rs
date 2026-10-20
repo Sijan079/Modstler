@@ -137,6 +137,9 @@ pub async fn analyze_scout_target(target_id: String) -> Result<ScoutAnalysis, St
                         .map(|mod_file| mod_file.installed_at.clone())
                         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
                     enabled: !scanned_mod.file_name.ends_with(".disabled"),
+                    to_be_deleted: existing
+                        .as_ref()
+                        .is_some_and(|mod_file| mod_file.to_be_deleted),
                     hash_sha256: existing
                         .as_ref()
                         .and_then(|mod_file| mod_file.hash_sha256.clone())
