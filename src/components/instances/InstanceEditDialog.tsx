@@ -10,8 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ThemedSelect } from "@/components/ui/themed-select";
+import { Tooltip } from "@/components/ui/tooltip";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { Download, FolderOpen } from "lucide-react";
+import { ChevronDown, FolderOpen, Info } from "lucide-react";
 import type { Instance, LoaderType, UpdateInstanceInput } from "@/lib/types";
 
 interface InstanceEditDialogProps {
@@ -19,9 +20,7 @@ interface InstanceEditDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (input: UpdateInstanceInput) => Promise<void>;
-  onExport: (instance: Instance) => Promise<void>;
   saving?: boolean;
-  exporting?: boolean;
 }
 
 export function InstanceEditDialog({
@@ -29,9 +28,7 @@ export function InstanceEditDialog({
   open,
   onOpenChange,
   onSave,
-  onExport,
   saving = false,
-  exporting = false,
 }: InstanceEditDialogProps) {
   const [name, setName] = useState("");
   const [gameDir, setGameDir] = useState("");
@@ -41,6 +38,7 @@ export function InstanceEditDialog({
   const [shaderPacksPath, setShaderPacksPath] = useState("");
   const [dataPacksPath, setDataPacksPath] = useState("");
   const [configPath, setConfigPath] = useState("");
+  const [pathsOpen, setPathsOpen] = useState(false);
 
   useEffect(() => {
     if (!instance) {
@@ -52,6 +50,7 @@ export function InstanceEditDialog({
       setShaderPacksPath("");
       setDataPacksPath("");
       setConfigPath("");
+      setPathsOpen(false);
       return;
     }
 
@@ -63,6 +62,7 @@ export function InstanceEditDialog({
     setShaderPacksPath(instance.shaderPacksPath ?? "");
     setDataPacksPath(instance.dataPacksPath ?? "");
     setConfigPath(instance.configPath ?? "");
+    setPathsOpen(Boolean(instance.resourcePacksPath || instance.shaderPacksPath || instance.dataPacksPath || instance.configPath));
   }, [instance]);
 
   const handleSave = async () => {
@@ -81,17 +81,6 @@ export function InstanceEditDialog({
     });
   };
 
-  const handlePickGameDir = async () => {
-    const selected = await openDialog({
-      directory: true,
-      multiple: false,
-      defaultPath: gameDir || undefined,
-    });
-    if (selected && typeof selected === "string") {
-      setGameDir(selected);
-    }
-  };
-
   const pickPath = async (
     currentValue: string,
     setter: (value: string) => void
@@ -108,12 +97,10 @@ export function InstanceEditDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="modly-modal-scrollbar max-h-[85dvh] w-[calc(100vw-2rem)] max-w-2xl overflow-x-hidden overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Edit instance</DialogTitle>
-          <DialogDescription className="truncate">
-            {instance?.gameDir ?? "Update this instance's details"}
-          </DialogDescription>
+          <DialogTitle>Editing Instance</DialogTitle>
+          <DialogDescription className="sr-only">Edit instance details and folder paths.</DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-4 py-2">
@@ -127,27 +114,7 @@ export function InstanceEditDialog({
             />
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="instance-game-dir">Game Directory</Label>
-            <div className="flex gap-2">
-              <Input
-                id="instance-game-dir"
-                value={gameDir}
-                onChange={(event) => setGameDir(event.target.value)}
-                placeholder="C:\\Games\\MyModpack"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={handlePickGameDir}
-                aria-label="Select game directory"
-                title="Select game directory"
-              >
-                <FolderOpen className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
+          <FolderPathField id="instance-game-dir" label="Game Directory" value={gameDir} placeholder="C:\\Games\\MyModpack" onChange={setGameDir} onBrowse={() => pickPath(gameDir, setGameDir)} />
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
@@ -172,72 +139,80 @@ export function InstanceEditDialog({
             </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <PathOverrideField
-              label="Resource Packs Path"
-              value={resourcePacksPath}
-              placeholder={`${gameDir || "C:\\Games\\MyModpack"}\\resourcepacks`}
-              onChange={setResourcePacksPath}
-              onBrowse={() => pickPath(resourcePacksPath, setResourcePacksPath)}
-              onClear={() => setResourcePacksPath("")}
-            />
-            <PathOverrideField
-              label="Shader Packs Path"
-              value={shaderPacksPath}
-              placeholder={`${gameDir || "C:\\Games\\MyModpack"}\\shaderpacks`}
-              onChange={setShaderPacksPath}
-              onBrowse={() => pickPath(shaderPacksPath, setShaderPacksPath)}
-              onClear={() => setShaderPacksPath("")}
-            />
-            <PathOverrideField
-              label="Datapacks Path"
-              value={dataPacksPath}
-              placeholder={`${gameDir || "C:\\Games\\MyModpack"}\\datapacks`}
-              onChange={setDataPacksPath}
-              onBrowse={() => pickPath(dataPacksPath, setDataPacksPath)}
-              onClear={() => setDataPacksPath("")}
-            />
-            <PathOverrideField
-              label="Config Path"
-              value={configPath}
-              placeholder={`${gameDir || "C:\\Games\\MyModpack"}\\config`}
-              onChange={setConfigPath}
-              onBrowse={() => pickPath(configPath, setConfigPath)}
-              onClear={() => setConfigPath("")}
-            />
+          <div className="border-t border-[var(--color-border)] pt-3">
+            <button type="button" aria-expanded={pathsOpen} aria-controls="instance-path-overrides" onClick={() => setPathsOpen((open) => !open)} className="flex min-h-9 w-full items-center justify-between rounded text-left text-sm font-medium hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]">
+              Path Overrides
+              <ChevronDown aria-hidden="true" className={`h-4 w-4 transition-transform duration-[250ms] motion-reduce:transition-none ${pathsOpen ? "rotate-180" : ""}`} />
+            </button>
+            <div id="instance-path-overrides" className={`grid transition-[grid-template-rows] duration-[250ms] ease-out motion-reduce:transition-none ${pathsOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`} aria-hidden={!pathsOpen} inert={!pathsOpen}>
+              <div className="min-h-0 overflow-hidden">
+                <div className="space-y-4 pt-3">
+                  <p className="flex items-start gap-2 text-xs text-[var(--color-muted-foreground)]">
+                    <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                    Leave path overrides blank to use the default folders inside the game directory.
+                  </p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                <FolderPathField
+                  id="instance-resource-path"
+                  label="Resource Packs Path"
+                  value={resourcePacksPath}
+                  placeholder={`${gameDir || "C:\\Games\\MyModpack"}\\resourcepacks`}
+                  onChange={setResourcePacksPath}
+                  onBrowse={() => pickPath(resourcePacksPath, setResourcePacksPath)}
+                  onClear={() => setResourcePacksPath("")}
+                />
+                <FolderPathField
+                  id="instance-shader-path"
+                  label="Shader Packs Path"
+                  value={shaderPacksPath}
+                  placeholder={`${gameDir || "C:\\Games\\MyModpack"}\\shaderpacks`}
+                  onChange={setShaderPacksPath}
+                  onBrowse={() => pickPath(shaderPacksPath, setShaderPacksPath)}
+                  onClear={() => setShaderPacksPath("")}
+                />
+                <FolderPathField
+                  id="instance-datapack-path"
+                  label="Datapacks Path"
+                  value={dataPacksPath}
+                  placeholder={`${gameDir || "C:\\Games\\MyModpack"}\\datapacks`}
+                  onChange={setDataPacksPath}
+                  onBrowse={() => pickPath(dataPacksPath, setDataPacksPath)}
+                  onClear={() => setDataPacksPath("")}
+                />
+                <FolderPathField
+                  id="instance-config-path"
+                  label="Config Path"
+                  value={configPath}
+                  placeholder={`${gameDir || "C:\\Games\\MyModpack"}\\config`}
+                  onChange={setConfigPath}
+                  onBrowse={() => pickPath(configPath, setConfigPath)}
+                  onClear={() => setConfigPath("")}
+                />
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
-          <p className="text-xs text-[var(--color-muted-foreground)]">
-            Leave path overrides blank to keep using the default folders inside the game directory.
-          </p>
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <Button
-            variant="outline"
-            onClick={() => instance && onExport(instance)}
-            disabled={!instance || exporting}
-          >
-            <Download className="h-4 w-4" />
-            Export ZIP
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Cancel
           </Button>
-          <div className="flex gap-2">
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleSave}
-              disabled={saving || !name.trim() || !gameDir.trim()}
-            >
-              Save
-            </Button>
-          </div>
+          <Button
+            onClick={handleSave}
+            disabled={saving || !name.trim() || !gameDir.trim()}
+          >
+            Save
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
   );
 }
 
-function PathOverrideField({
+function FolderPathField({
+  id,
   label,
   value,
   placeholder,
@@ -245,27 +220,34 @@ function PathOverrideField({
   onBrowse,
   onClear,
 }: {
+  id: string;
   label: string;
   value: string;
   placeholder: string;
   onChange: (value: string) => void;
   onBrowse: () => void;
-  onClear: () => void;
+  onClear?: () => void;
 }) {
   return (
     <div className="space-y-2">
-      <Label>{label}</Label>
-      <div className="flex gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <div className="relative">
         <Input
+          id={id}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}
+          className="pr-11"
         />
-        <Button type="button" variant="outline" size="icon" onClick={onBrowse} title={`Browse ${label}`}>
-          <FolderOpen className="h-4 w-4" />
-        </Button>
+        <span className="absolute right-0.5 top-1/2 -translate-y-1/2">
+          <Tooltip content={`Browse ${label}`}>
+            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 bg-transparent text-[var(--color-muted-foreground)] hover:bg-transparent hover:text-[var(--color-primary)]" onClick={onBrowse} aria-label={`Browse ${label}`}>
+              <FolderOpen aria-hidden="true" className="h-4 w-4" />
+            </Button>
+          </Tooltip>
+        </span>
       </div>
-      {value && (
+      {value && onClear && (
         <Button type="button" variant="ghost" size="sm" className="h-7 px-0" onClick={onClear}>
           Clear override
         </Button>

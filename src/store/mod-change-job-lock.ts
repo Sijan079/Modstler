@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-type ModChangeJob = "deletion" | "update" | "single" | "scan" | "audit";
+type ModChangeJob = "deletion" | "update" | "single" | "scan" | "audit" | "relationships" | "check" | "instance-load";
 
 export const useModChangeJobLock = create<{ activeJob: ModChangeJob | null; currentMod: string }>(() => ({
   activeJob: null,

@@ -207,6 +207,7 @@ pub struct ModDependency {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ModRelationshipType {
+    Related,
     Dependency,
     AddonFor,
 }
@@ -214,6 +215,7 @@ pub enum ModRelationshipType {
 impl ModRelationshipType {
     pub fn as_str(self) -> &'static str {
         match self {
+            ModRelationshipType::Related => "related",
             ModRelationshipType::Dependency => "dependency",
             ModRelationshipType::AddonFor => "addon_for",
         }
@@ -221,6 +223,7 @@ impl ModRelationshipType {
 
     pub fn from_str(value: &str) -> Self {
         match value {
+            "related" => ModRelationshipType::Related,
             "addon_for" => ModRelationshipType::AddonFor,
             _ => ModRelationshipType::Dependency,
         }

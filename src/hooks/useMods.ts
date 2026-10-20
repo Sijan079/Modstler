@@ -6,6 +6,7 @@ import type {
   ModRelationshipGraph,
   ModRelationshipsForMod,
   UpdateModMetadataInput,
+  UpdateModRelationshipInput,
   BulkUpdateModMetadataInput,
   UpsertModSuggestionInput,
 } from "@/lib/types";
@@ -140,6 +141,20 @@ export function useUpdateModMetadata() {
       qc.invalidateQueries({ queryKey: ["mod-info-relationships", mod.instanceId] });
       qc.invalidateQueries({ queryKey: ["instances"] });
       qc.invalidateQueries({ queryKey: ["categories", mod.instanceId] });
+    },
+  });
+}
+
+export function useSetModRelationships() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ modId, relatedMods }: { modId: string; relatedMods: UpdateModRelationshipInput[] }) =>
+      api.mods.setRelationships(modId, relatedMods),
+    onSuccess: (mod) => {
+      qc.invalidateQueries({ queryKey: ["mods", mod.instanceId] });
+      qc.invalidateQueries({ queryKey: ["instance-relationship-graph", mod.instanceId] });
+      qc.invalidateQueries({ queryKey: ["mod-relationships", mod.id] });
+      qc.invalidateQueries({ queryKey: ["mod-info-relationships", mod.instanceId] });
     },
   });
 }

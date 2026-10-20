@@ -29,8 +29,8 @@ use commands::mods::{
     delete_mod_suggestion, export_mod_list_html, get_latest_mod_integrity_audit,
     get_mod_truth_relationships, get_pack_health_integrity, get_pack_truth,
     list_instance_relationship_graph, list_mod_relationships, list_mod_suggestions, list_mods,
-    parse_mod_metadata, reset_mod_metadata, scan_instance_mods, set_mod_deletion_mark,
-    set_mod_enabled, toggle_mod_enabled, update_mod_metadata, upsert_mod_suggestion,
+    parse_mod_metadata, rescan_instance_relationships, reset_mod_metadata, scan_instance_mods, set_mod_deletion_mark,
+    set_mod_enabled, set_mod_relationship_excluded, set_mod_relationships, toggle_mod_enabled, update_mod_metadata, upsert_mod_suggestion,
 };
 use commands::packs::{
     list_pack_items, scan_pack_items, toggle_pack_item_enabled, update_pack_item_metadata,
@@ -142,7 +142,10 @@ pub fn run() {
             update_mod_metadata,
             bulk_update_mod_metadata,
             list_instance_relationship_graph,
+            rescan_instance_relationships,
             list_mod_relationships,
+            set_mod_relationships,
+            set_mod_relationship_excluded,
             upsert_mod_suggestion,
             reset_mod_metadata,
             export_mod_list_html,
@@ -162,6 +165,9 @@ pub fn run() {
             list_logs,
             // Config commands added with module prefix
             configs::scan_config_tree,
+            configs::scan_config_tree_job,
+            configs::remove_unused_config_items,
+            configs::cancel_config_scan,
             configs::read_config_file,
             configs::write_config_file,
             configs::create_config_file,

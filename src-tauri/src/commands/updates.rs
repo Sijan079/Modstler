@@ -152,7 +152,7 @@ pub async fn confirm_update_match(input: ConfirmUpdateMatchInput) -> Result<(), 
                     .map(|meta| meta.authors.clone())
                     .unwrap_or_default(),
                 modrinth_url: Some(project_url.clone()),
-                source_url: Some(project_url),
+                source_url: existing.source_url.clone().filter(|url| !url.trim().is_empty()).or(Some(project_url)),
                 loader: metadata
                     .as_ref()
                     .map(|meta| meta.loader)

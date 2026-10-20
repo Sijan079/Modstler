@@ -115,6 +115,13 @@ CREATE TABLE IF NOT EXISTS mod_relationships (
     UNIQUE(source_mod_id, target_mod_id)
 );
 
+CREATE TABLE IF NOT EXISTS mod_relationship_exclusions (
+    instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+    source_mod_id TEXT NOT NULL REFERENCES mods(id) ON DELETE CASCADE,
+    target_mod_id TEXT NOT NULL REFERENCES mods(id) ON DELETE CASCADE,
+    PRIMARY KEY (source_mod_id, target_mod_id)
+);
+
 CREATE TABLE IF NOT EXISTS pack_items (
     id TEXT PRIMARY KEY NOT NULL,
     instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
@@ -142,6 +149,12 @@ CREATE TABLE IF NOT EXISTS update_checks (
     instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
     checked_at TEXT NOT NULL,
     rows_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS config_mod_ids (
+    instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+    mod_id TEXT NOT NULL,
+    PRIMARY KEY (instance_id, mod_id)
 );
 
 CREATE TABLE IF NOT EXISTS pack_truth_snapshots (
@@ -245,6 +258,31 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str)
     Ok(())
 }
 
+fn backfill_config_mod_ids(conn: &Connection) -> Result<()> {
+    let mut stmt = conn
+        .prepare("SELECT instance_id, metadata_json FROM mods WHERE metadata_json IS NOT NULL")?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (instance_id, json) in rows {
+        if let Ok(metadata) = serde_json::from_str::<ModMetadata>(&json) {
+            for id in metadata
+                .mod_id
+                .iter()
+                .chain(metadata.provided_mod_ids.iter())
+            {
+                let id = id.trim().to_ascii_lowercase();
+                if !id.is_empty() {
+                    conn.execute("INSERT OR IGNORE INTO config_mod_ids (instance_id, mod_id) VALUES (?1, ?2)", params![instance_id, id])?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn valid_category_color(color: &str) -> bool {
     color.len() == 7
         && color.starts_with('#')
@@ -302,6 +340,7 @@ impl Database {
             .with_context(|| format!("Failed to open database at {}", db_path.display()))?;
         conn.execute("PRAGMA foreign_keys = ON", [])?;
         conn.execute_batch(SCHEMA)?;
+        backfill_config_mod_ids(&conn)?;
         remove_legacy_launcher_data(&mut conn)?;
         ensure_column(&conn, "instances", "resource_packs_path", "TEXT")?;
         ensure_column(&conn, "instances", "shader_packs_path", "TEXT")?;
@@ -726,6 +765,9 @@ impl Database {
         if source.game_dir == new_game_dir {
             anyhow::bail!("Target instance directory must be different from the source");
         }
+        if !std::path::Path::new(&source.game_dir).is_dir() {
+            anyhow::bail!("Source instance directory does not exist");
+        }
         std::fs::create_dir_all(new_game_dir)?;
         if let Err(error) = copy_dir_recursive(&source.game_dir, new_game_dir) {
             let _ = std::fs::remove_dir_all(new_game_dir);
@@ -755,6 +797,35 @@ impl Database {
             rows.collect::<Result<Vec<_>, _>>()?
         };
         self.attach_mod_details(mods)
+    }
+
+    pub fn list_config_mod_ids(&self, instance_id: &str) -> Result<HashSet<String>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare("SELECT mod_id FROM config_mod_ids WHERE instance_id = ?1")?;
+        let ids = stmt.query_map(params![instance_id], |row| row.get::<_, String>(0))?;
+        ids.collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(Into::into)
+    }
+
+    pub fn remember_config_mod_ids(&self, instance_id: &str, mods: &[ModFile]) -> Result<()> {
+        let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let tx = conn.transaction()?;
+        for mod_file in mods {
+            if let Some(metadata) = &mod_file.metadata {
+                for id in metadata
+                    .mod_id
+                    .iter()
+                    .chain(metadata.provided_mod_ids.iter())
+                {
+                    let id = id.trim().to_ascii_lowercase();
+                    if !id.is_empty() {
+                        tx.execute("INSERT OR IGNORE INTO config_mod_ids (instance_id, mod_id) VALUES (?1, ?2)", params![instance_id, id])?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn remove_unscanned_mods(
@@ -937,6 +1008,20 @@ impl Database {
                 source_url,
                 metadata_json
             ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_mod_relationship_metadata(
+        &self,
+        mod_id: &str,
+        metadata: &crate::models::mod_metadata::ModMetadata,
+    ) -> Result<()> {
+        let metadata_json = serde_json::to_string(metadata)?;
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "UPDATE mods SET metadata_json = ?1 WHERE id = ?2",
+            params![metadata_json, mod_id],
         )?;
         Ok(())
     }
@@ -1182,6 +1267,15 @@ impl Database {
             .iter()
             .map(|edge| (edge.source_mod_id.clone(), edge.target_mod_id.clone()))
             .collect::<std::collections::HashSet<_>>();
+        let excluded_pairs = {
+            let mut stmt = conn.prepare(
+                "SELECT source_mod_id, target_mod_id FROM mod_relationship_exclusions WHERE instance_id = ?1",
+            )?;
+            let pairs = stmt
+                .query_map(params![instance_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<std::collections::HashSet<(String, String)>, _>>()?;
+            pairs
+        };
 
         for source in &mods {
             let Some(metadata) = source.metadata.as_ref() else {
@@ -1199,6 +1293,9 @@ impl Database {
                     continue;
                 }
                 let pair = (source.id.clone(), target.id.clone());
+                if excluded_pairs.contains(&pair) {
+                    continue;
+                }
                 if !seen_pairs.insert(pair.clone()) {
                     continue;
                 }
@@ -1282,9 +1379,43 @@ impl Database {
                     related_mod.relationship_type.as_str(),
                 ],
             )?;
+            tx.execute(
+                "DELETE FROM mod_relationship_exclusions WHERE source_mod_id = ?1 AND target_mod_id = ?2",
+                params![mod_id, target_id],
+            )?;
         }
 
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_mod_relationship_excluded(
+        &self,
+        source_mod_id: &str,
+        target_mod_id: &str,
+        excluded: bool,
+    ) -> Result<()> {
+        let source = self
+            .get_mod_by_id(source_mod_id)?
+            .ok_or_else(|| anyhow::anyhow!("Mod not found"))?;
+        let target = self
+            .get_mod_by_id(target_mod_id)?
+            .ok_or_else(|| anyhow::anyhow!("Related mod not found"))?;
+        if source.instance_id != target.instance_id {
+            anyhow::bail!("Related mods must belong to the same instance");
+        }
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        if excluded {
+            conn.execute(
+                "INSERT OR IGNORE INTO mod_relationship_exclusions (instance_id, source_mod_id, target_mod_id) VALUES (?1, ?2, ?3)",
+                params![source.instance_id, source_mod_id, target_mod_id],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM mod_relationship_exclusions WHERE source_mod_id = ?1 AND target_mod_id = ?2",
+                params![source_mod_id, target_mod_id],
+            )?;
+        }
         Ok(())
     }
 
@@ -2274,13 +2405,11 @@ fn normalize_url(url: Option<String>) -> Option<String> {
 
 fn copy_dir_recursive(src: &str, dst: &str) -> Result<()> {
     let src_path = std::path::Path::new(src);
-    if !src_path.exists() {
-        return Ok(());
+    if !src_path.is_dir() {
+        anyhow::bail!("Source instance directory does not exist");
     }
-    for entry in walkdir::WalkDir::new(src_path)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
+    for entry in walkdir::WalkDir::new(src_path) {
+        let entry = entry?;
         let rel = entry.path().strip_prefix(src_path)?;
         let target = std::path::Path::new(dst).join(rel);
         if entry.file_type().is_dir() {
@@ -2307,6 +2436,36 @@ mod tests {
     fn test_db() -> Database {
         let dir = std::env::temp_dir().join(format!("modly-db-test-{}", Uuid::new_v4()));
         Database::new(dir).expect("db should initialize")
+    }
+
+    #[test]
+    fn remembered_config_mod_ids_survive_mod_removal() {
+        let dir = std::env::temp_dir().join(format!("modly-config-history-{}", Uuid::new_v4()));
+        let db = Database::new(dir.clone()).unwrap();
+        let instance = db
+            .create_instance(CreateInstanceInput {
+                name: "Config history".into(),
+                game_dir: dir.join("game").to_string_lossy().to_string(),
+                loader: LoaderType::Fabric,
+                mc_version: None,
+            })
+            .unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO mods (id, instance_id, file_name, file_path, installed_at, enabled, metadata_json) VALUES (?1, ?2, 'old.jar', 'old.jar', CURRENT_TIMESTAMP, 1, ?3)",
+            params!["old-row", instance.id, r#"{"name":"Old","version":"1","authors":[],"dependencies":[],"loader":"fabric","modId":"oldmod"}"#],
+        ).unwrap();
+        drop(db);
+
+        let reopened = Database::new(dir.clone()).unwrap();
+        assert!(reopened
+            .list_config_mod_ids(&instance.id)
+            .unwrap()
+            .contains("oldmod"));
+        reopened.delete_mod("old-row").unwrap();
+        assert!(reopened
+            .list_config_mod_ids(&instance.id)
+            .unwrap()
+            .contains("oldmod"));
     }
 
     #[test]
@@ -3001,6 +3160,34 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_instance_copies_files() {
+        let db = test_db();
+        let root = std::env::temp_dir().join(format!("modly-duplicate-test-{}", Uuid::new_v4()));
+        let source_dir = root.join("source");
+        let target_dir = root.join("copy");
+        std::fs::create_dir_all(source_dir.join("mods")).expect("source directory should exist");
+        std::fs::write(source_dir.join("mods").join("example.jar"), b"mod content")
+            .expect("source file should be written");
+        let source = db
+            .create_instance(CreateInstanceInput {
+                name: "Source".to_string(),
+                game_dir: source_dir.to_string_lossy().into_owned(),
+                loader: LoaderType::Fabric,
+                mc_version: Some("1.20.1".to_string()),
+            })
+            .expect("source instance should be created");
+
+        let duplicate = db
+            .duplicate_instance(&source.id, "Source (Copy)", &target_dir.to_string_lossy())
+            .expect("instance should be duplicated");
+
+        assert_eq!(duplicate.name, "Source (Copy)");
+        assert_eq!(duplicate.game_dir, target_dir.to_string_lossy());
+        assert_eq!(std::fs::read(target_dir.join("mods").join("example.jar")).unwrap(), b"mod content");
+        std::fs::remove_dir_all(&root).expect("test files should be removed");
+    }
+
+    #[test]
     fn merges_detected_dependency_edges_into_relationship_graph() {
         let db = test_db();
         let instance = db
@@ -3117,6 +3304,32 @@ mod tests {
                 && edge.target_mod_id == "manual-target"
                 && edge.relationship_type == ModRelationshipType::Dependency
         }));
+
+        db.set_mod_relationship_excluded("source", "target", true)
+            .expect("detected link should be hidden");
+        let graph = db
+            .get_instance_relationship_graph(&instance.id)
+            .expect("graph should reload");
+        assert!(!graph
+            .edges
+            .iter()
+            .any(|edge| edge.source_mod_id == "source" && edge.target_mod_id == "target"));
+
+        db.replace_mod_relationships(
+            "source",
+            &[UpdateModRelationshipInput {
+                target_mod_id: "target".to_string(),
+                relationship_type: ModRelationshipType::Dependency,
+            }],
+        )
+        .expect("manual link should restore the excluded pair");
+        let graph = db
+            .get_instance_relationship_graph(&instance.id)
+            .expect("graph should reload");
+        assert!(graph
+            .edges
+            .iter()
+            .any(|edge| edge.source_mod_id == "source" && edge.target_mod_id == "target"));
     }
 
     #[test]

@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -8,7 +7,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
 import { ThemedSelect } from "@/components/ui/themed-select";
+import { useExportZipJob } from "@/store/export-zip-job";
 import {
   DEFAULT_EXPORT_MOD_FILTERS,
   countMatchingMods,
@@ -50,7 +51,6 @@ interface ExportZipDialogProps {
   mode?: "instance" | "mods";
   mods: ModFile[];
   categories: InstanceCategory[];
-  exporting?: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: (
     instance: Instance,
@@ -64,11 +64,11 @@ export function ExportZipDialog({
   mode = "instance",
   mods,
   categories,
-  exporting = false,
   onOpenChange,
   onConfirm,
 }: ExportZipDialogProps) {
   const [options, setOptions] = useState<ExportZipDialogOptions>(DEFAULT_OPTIONS);
+  const exportRunning = useExportZipJob((job) => job.status === "running");
 
   useEffect(() => {
     if (open) {
@@ -87,7 +87,7 @@ export function ExportZipDialog({
   const modsRequired = isModsOnly || options.includeMods;
   const disableConfirm =
     !instance ||
-    exporting ||
+    exportRunning ||
     (!isModsOnly && nothingSelected) ||
     (modsRequired && matchingModCount === 0);
 
@@ -96,154 +96,91 @@ export function ExportZipDialog({
   };
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (exporting) return;
-        onOpenChange(nextOpen);
-      }}
-    >
-      <DialogContent className="max-w-lg">
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="modly-modal-scrollbar max-h-[90vh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{isModsOnly ? "Export Mods ZIP" : "Export ZIP"}</DialogTitle>
           <DialogDescription>
-            {isModsOnly
-              ? `Choose which mods to package for ${instance?.name ?? "this instance"}.`
-              : `Choose what to package for ${instance?.name ?? "this instance"}.`}
+            Choose what to package for {instance?.name ?? "this instance"}.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3">
-          {!isModsOnly && (
-            <>
-              <ExportOptionCard
-                title="Mods"
-                description="Export matching mods from the instance mods folder."
-                checked={options.includeMods}
-                onToggle={() => toggle("includeMods")}
-              />
-              <ExportOptionCard
-                title="Configs"
-                description="Include the resolved config folder, including custom overrides."
-                checked={options.includeConfigs}
-                onToggle={() => toggle("includeConfigs")}
-              />
-              <ExportOptionCard
-                title="Resource Packs"
-                description="Include resolved resource pack content under resourcepacks/."
-                checked={options.includeResourcePacks}
-                onToggle={() => toggle("includeResourcePacks")}
-              />
-              <ExportOptionCard
-                title="Shader Packs"
-                description="Include resolved shader pack content under shaderpacks/."
-                checked={options.includeShaderPacks}
-                onToggle={() => toggle("includeShaderPacks")}
-              />
-              <ExportOptionCard
-                title="Datapacks"
-                description="Include resolved datapack content under datapacks/."
-                checked={options.includeDatapacks}
-                onToggle={() => toggle("includeDatapacks")}
-              />
-              <ExportOptionCard
-                title="Include Modly manifest"
-                description="Write modly-instance.json so another Modly app can reconstruct the instance."
-                checked={options.includeManifest}
-                onToggle={() => toggle("includeManifest")}
-              />
-            </>
-          )}
-          <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/25 p-3">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-sm font-medium text-[var(--color-foreground)]">Mod filters</p>
-                <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">
-                  {isModsOnly
-                    ? "This ZIP includes only matching files under mods/."
-                    : "These filters only change which files are written into mods/."}
-                </p>
-              </div>
-              <div className="rounded-md border border-[var(--color-border)] px-2 py-1 text-xs text-[var(--color-muted-foreground)]">
-                {matchingModCount} mod{matchingModCount === 1 ? "" : "s"} match
+        <ul className="space-y-1">
+          <li>
+            {!isModsOnly && <ExportOptionRow title="Mods" detail={`${matchingModCount} matched`} checked={options.includeMods} disabled={exportRunning} onToggle={() => toggle("includeMods")} />}
+            <div className={`grid transition-[grid-template-rows] duration-[250ms] ease-out motion-reduce:transition-none ${modsRequired ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`} aria-hidden={!modsRequired} inert={!modsRequired}>
+              <div className="min-h-0 overflow-hidden">
+                <div className={isModsOnly ? "pb-3" : "pb-3 pl-11"}>
+                  <div className="mt-2 grid gap-3 sm:grid-cols-3">
+                    <label className="space-y-1 text-sm">
+                      <span className="block text-xs text-[var(--color-muted-foreground)]">Audience</span>
+                      <ThemedSelect
+                        className="w-full bg-[var(--color-card)]"
+                        value={options.modAudience}
+                        disabled={exportRunning}
+                        onValueChange={(value) =>
+                          setOptions((current) => ({
+                            ...current,
+                            modAudience: value as ExportModsZipInput["modAudience"],
+                          }))
+                        }
+                        options={[{ value: "any", label: "Any" }, { value: "player", label: "Player" }, { value: "server", label: "Server" }]}
+                      />
+                    </label>
+                    <label className="space-y-1 text-sm">
+                      <span className="block text-xs text-[var(--color-muted-foreground)]">Category</span>
+                      <ThemedSelect
+                        className="w-full bg-[var(--color-card)]"
+                        value={options.modCategoryId ?? ""}
+                        disabled={exportRunning}
+                        onValueChange={(value) =>
+                          setOptions((current) => ({
+                            ...current,
+                            modCategoryId: value || null,
+                          }))
+                        }
+                        options={[{ value: "", label: "All categories" }, ...categories.map((category) => ({ value: category.id, label: category.name }))]}
+                      />
+                    </label>
+                    <label className="space-y-1 text-sm">
+                      <span className="block text-xs text-[var(--color-muted-foreground)]">State</span>
+                      <ThemedSelect
+                        className="w-full bg-[var(--color-card)]"
+                        value={options.modState}
+                        disabled={exportRunning}
+                        onValueChange={(value) =>
+                          setOptions((current) => ({
+                            ...current,
+                            modState: value as ExportModsZipInput["modState"],
+                          }))
+                        }
+                        options={[{ value: "enabled", label: "Enabled only" }, { value: "disabled", label: "Disabled only" }, { value: "both", label: "Enabled and disabled" }]}
+                      />
+                    </label>
+                  </div>
+                  {isModsOnly && <p className="mt-2 text-left text-xs text-[var(--color-muted-foreground)]">{matchingModCount} matched</p>}
+                </div>
               </div>
             </div>
-            <div className="mt-3 grid gap-3 sm:grid-cols-3">
-              <label className="space-y-1 text-sm">
-                <span className="block text-xs text-[var(--color-muted-foreground)]">Audience</span>
-                <ThemedSelect
-                  className="w-full bg-[var(--color-card)]"
-                  value={options.modAudience}
-                  onValueChange={(value) =>
-                    setOptions((current) => ({
-                      ...current,
-                      modAudience: value as ExportModsZipInput["modAudience"],
-                    }))
-                  }
-                  options={[{ value: "any", label: "Any" }, { value: "player", label: "Player" }, { value: "server", label: "Server" }]}
-                />
-              </label>
-              <label className="space-y-1 text-sm">
-                <span className="block text-xs text-[var(--color-muted-foreground)]">Category</span>
-                <ThemedSelect
-                  className="w-full bg-[var(--color-card)]"
-                  value={options.modCategoryId ?? ""}
-                  onValueChange={(value) =>
-                    setOptions((current) => ({
-                      ...current,
-                      modCategoryId: value || null,
-                    }))
-                  }
-                  options={[{ value: "", label: "All categories" }, ...categories.map((category) => ({ value: category.id, label: category.name }))]}
-                />
-              </label>
-              <label className="space-y-1 text-sm">
-                <span className="block text-xs text-[var(--color-muted-foreground)]">State</span>
-                <ThemedSelect
-                  className="w-full bg-[var(--color-card)]"
-                  value={options.modState}
-                  onValueChange={(value) =>
-                    setOptions((current) => ({
-                      ...current,
-                      modState: value as ExportModsZipInput["modState"],
-                    }))
-                  }
-                  options={[{ value: "enabled", label: "Enabled only" }, { value: "disabled", label: "Disabled only" }, { value: "both", label: "Enabled and disabled" }]}
-                />
-              </label>
-            </div>
-          </div>
-        </div>
-
-        <p className="text-xs text-[var(--color-muted-foreground)]">
-          {isModsOnly
-            ? "The ZIP keeps standard folder names and only writes matching files into mods/."
-            : "The ZIP keeps standard folder names and uses the instance's resolved override paths."}
-        </p>
-
-        {exporting && (
-          <div className="flex items-center gap-3 rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/25 px-3 py-3 text-sm text-[var(--color-muted-foreground)]">
-            <Loader2 className="h-4 w-4 animate-spin text-[var(--color-primary)]" />
-            <span>Exporting ZIP now. Keep this window open until the archive is finished.</span>
-          </div>
-        )}
+          </li>
+          {!isModsOnly && <>
+            <li><ExportOptionRow title="Configs" checked={options.includeConfigs} disabled={exportRunning} onToggle={() => toggle("includeConfigs")} /></li>
+            <li><ExportOptionRow title="Resource Packs" checked={options.includeResourcePacks} disabled={exportRunning} onToggle={() => toggle("includeResourcePacks")} /></li>
+            <li><ExportOptionRow title="Shader Packs" checked={options.includeShaderPacks} disabled={exportRunning} onToggle={() => toggle("includeShaderPacks")} /></li>
+            <li><ExportOptionRow title="Datapacks" checked={options.includeDatapacks} disabled={exportRunning} onToggle={() => toggle("includeDatapacks")} /></li>
+            <li><ExportOptionRow title="Include Modly manifest" checked={options.includeManifest} disabled={exportRunning} onToggle={() => toggle("includeManifest")} /></li>
+          </>}
+        </ul>
 
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={exporting}>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button
             onClick={() => instance && onConfirm(instance, options)}
             disabled={disableConfirm}
           >
-            {exporting ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Exporting...
-              </>
-            ) : (
-              "Continue"
-            )}
+            Continue
           </Button>
         </div>
       </DialogContent>
@@ -251,29 +188,25 @@ export function ExportZipDialog({
   );
 }
 
-function ExportOptionCard({
+function ExportOptionRow({
   title,
-  description,
+  detail,
   checked,
+  disabled,
   onToggle,
 }: {
   title: string;
-  description: string;
+  detail?: string;
   checked: boolean;
+  disabled: boolean;
   onToggle: () => void;
 }) {
   return (
-    <label className="flex cursor-pointer gap-3 rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/25 p-3 text-sm">
-      <input
-        type="checkbox"
-        className="mt-0.5 h-4 w-4 rounded border border-[var(--color-input)] bg-[var(--color-card)]"
-        checked={checked}
-        onChange={onToggle}
-      />
-      <span>
-        <span className="block font-medium text-[var(--color-foreground)]">{title}</span>
-        <span className="mt-1 block text-[var(--color-muted-foreground)]">{description}</span>
-      </span>
-    </label>
+    <div className="flex min-h-11 items-center gap-1">
+      <SelectionCheckbox state={checked ? "checked" : "empty"} onClick={onToggle} disabled={disabled} aria-label={title} />
+      <button type="button" onClick={onToggle} disabled={disabled} className="flex min-h-11 flex-1 items-center text-left text-sm font-medium text-[var(--color-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] disabled:cursor-not-allowed disabled:opacity-40">
+        {title}{detail && <span className="ml-1 font-normal text-[var(--color-muted-foreground)]">- {detail}</span>}
+      </button>
+    </div>
   );
 }

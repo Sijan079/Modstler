@@ -32,6 +32,7 @@ import { useLatestModIntegrityAudit, useMods } from "@/hooks/useMods";
 import { usePacks } from "@/hooks/usePacks";
 import { useAppStore } from "@/store/app";
 import { startModAuditJob, useModAuditJob } from "@/store/mod-audit-job";
+import { startInstanceExportZipJob, useExportZipJob } from "@/store/export-zip-job";
 import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { api } from "@/lib/api";
 import { buildExportDefaultPath } from "@/lib/export-paths";
@@ -39,7 +40,6 @@ import { getResolvedConfigPath } from "@/lib/instance-paths";
 import { formatDate, formatLoader } from "@/lib/utils";
 import type {
   ConfigTreeNode,
-  ExportInstanceZipInput,
   Instance,
   LogEntry,
   MinecraftScanResult,
@@ -125,30 +125,7 @@ export function DashboardPage() {
     },
   });
 
-  const exportZipMutation = useMutation({
-    mutationFn: async ({
-      instance,
-      options,
-    }: {
-      instance: Instance;
-      options: Omit<ExportInstanceZipInput, "instanceId" | "outputPath">;
-    }) => {
-      const settings = await api.settings.get();
-      const outputPath = await save({
-        defaultPath: buildExportDefaultPath(
-          settings.exportModpackDir,
-          `${instance.name}.zip`
-        ),
-        filters: [{ name: "ZIP Archive", extensions: ["zip"] }],
-      });
-      if (!outputPath) return;
-      await api.instances.exportZip({
-        instanceId: instance.id,
-        outputPath,
-        ...options,
-      });
-    },
-  });
+  const exportRunning = useExportZipJob((job) => job.status === "running");
 
   const recentActivity = useMemo(() => logs.slice(0, 10), [logs]);
   const dashboardLoading =
@@ -270,7 +247,7 @@ export function DashboardPage() {
                   <Button
                     variant="outline"
                     onClick={() => setExportDialogOpen(true)}
-                    disabled={exportZipMutation.isPending}
+                    disabled={exportRunning}
                   >
                     <Archive className="h-4 w-4" />
                     Export ZIP
@@ -377,10 +354,15 @@ export function DashboardPage() {
             open={exportDialogOpen}
             mods={mods}
             categories={categories}
-            exporting={exportZipMutation.isPending}
             onOpenChange={setExportDialogOpen}
             onConfirm={async (instance, options) => {
-              await exportZipMutation.mutateAsync({ instance, options });
+              const settings = await api.settings.get();
+              const outputPath = await save({
+                defaultPath: buildExportDefaultPath(settings.exportModpackDir, `${instance.name}.zip`),
+                filters: [{ name: "ZIP Archive", extensions: ["zip"] }],
+              });
+              if (!outputPath) return;
+              startInstanceExportZipJob(instance, { instanceId: instance.id, outputPath, ...options }, queryClient);
               setExportDialogOpen(false);
             }}
           />

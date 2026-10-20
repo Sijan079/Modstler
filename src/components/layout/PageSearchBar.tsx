@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Search } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 
@@ -10,6 +10,7 @@ interface PageSearchBarProps {
   className?: string;
   activityLabel?: string;
   activityContext?: string | null;
+  clearable?: boolean;
 }
 
 export function PageSearchBar({
@@ -19,6 +20,7 @@ export function PageSearchBar({
   className,
   activityLabel,
   activityContext,
+  clearable = false,
 }: PageSearchBarProps) {
   const lastLoggedSearch = useRef<string | null>(null);
 
@@ -51,10 +53,15 @@ export function PageSearchBar({
       <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white" />
       <Input
         placeholder={placeholder}
-        className="h-9 pl-9"
+        className={`h-9 pl-9 ${clearable ? "pr-9" : ""}`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
+      {clearable && value && (
+        <button type="button" aria-label="Clear search" onClick={() => onChange("")} className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]">
+          <X aria-hidden="true" className="h-4 w-4" />
+        </button>
+      )}
     </div>
   );
 }

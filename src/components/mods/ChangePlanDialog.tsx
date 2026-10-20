@@ -31,10 +31,11 @@ export function ChangePlanDialog(props: ChangePlanDialogProps) {
   return <SingleChangePlanDialog {...props} />;
 }
 
-function BulkUpdateDialog({ requests, instance, updateRows = [], onClose }: ChangePlanDialogProps) {
+function BulkUpdateDialog({ requests, instance, mods = [], updateRows = [], onClose }: ChangePlanDialogProps) {
   const queryClient = useQueryClient();
   const activeJob = useModChangeJobLock((lock) => lock.activeJob);
   const reviewById = new Map(updateRows.map((row) => [row.itemId, row]));
+  const namesById = new Map(mods.map((mod) => [mod.id, mod.metadata?.name?.trim() || mod.fileName]));
   const ready = requests.every((request) => request.targetModId && reviewById.get(request.targetModId)?.latestFile);
 
   const applyAll = () => {
@@ -43,23 +44,35 @@ function BulkUpdateDialog({ requests, instance, updateRows = [], onClose }: Chan
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Review {requests.length} update{requests.length === 1 ? "" : "s"}</DialogTitle>
-          <DialogDescription>Review the selected mods, then update them in the background.</DialogDescription>
+          <DialogTitle>Review Mod Update</DialogTitle>
+          <DialogDescription className="sr-only">Review the selected mod updates.</DialogDescription>
         </DialogHeader>
         {ready ? (
-          <div className="max-h-80 space-y-2 overflow-y-auto">
-            {requests.map((request, index) => {
-              const row = reviewById.get(request.targetModId!)!;
-              return <div key={request.targetModId ?? index} className="rounded-md border border-[var(--color-border)] p-3 text-sm"><strong>{row.fileName}</strong><p className="text-xs text-[var(--color-muted-foreground)]">{row.currentVersion ?? "Current"} → {row.latestVersion ?? "Latest"} · {row.latestFile?.fileName}</p></div>;
-            })}
+          <div className="modly-modal-scrollbar max-h-80 overflow-y-auto rounded-md border border-[var(--color-border)]">
+            <table className="w-full table-fixed text-sm">
+              <caption className="sr-only">Mods to update</caption>
+              <tbody>
+                {requests.map((request, index) => {
+                  const row = reviewById.get(request.targetModId!)!;
+                  return (
+                    <tr key={request.targetModId ?? index} className="h-16 border-b border-[var(--color-border)] last:border-b-0">
+                      <td className="h-16 px-4 py-2">
+                        <p className="truncate font-medium">{namesById.get(row.itemId) ?? row.fileName}</p>
+                        <p className="truncate text-xs text-[var(--color-muted-foreground)]">{row.currentVersion ?? "Unknown"} → {row.latestVersion ?? "Unknown"}</p>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : <p role="alert" className="text-sm text-[var(--color-destructive)]">Update details are missing. Check updates again.</p>}
         {activeJob && <p role="status" className="text-sm text-[var(--color-muted-foreground)]">Another mod change is running. See its status in Workers.</p>}
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={!ready || !instance || !!activeJob} onClick={applyAll}>{requests.length === 1 ? "Update mod" : `Update all ${requests.length}`}</Button>
+          <Button disabled={!ready || !instance || !!activeJob} onClick={applyAll}>Update ({requests.length})</Button>
         </div>
       </DialogContent>
     </Dialog>

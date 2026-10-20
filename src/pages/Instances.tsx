@@ -1,43 +1,45 @@
 import { useMemo, useState } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { CheckCircle2, FolderOpen, Loader2, Plus, Import, XCircle } from "lucide-react";
+import { FolderOpen, Loader2, Menu, Plus, Import, XCircle } from "lucide-react";
 import { PageShell } from "@/components/layout/PageShell";
 import { PageSearchBar } from "@/components/layout/PageSearchBar";
 import { PageToolbar } from "@/components/layout/PageToolbar";
 import { ExportZipDialog } from "@/components/instances/ExportZipDialog";
 import { InstanceCard } from "@/components/instances/InstanceCard";
 import { InstanceEditDialog } from "@/components/instances/InstanceEditDialog";
+import { InstanceFilters } from "@/components/instances/InstanceFilters";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tooltip } from "@/components/ui/tooltip";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   useInstances,
   useCreateInstance,
-  useDeleteInstance,
 } from "@/hooks/useInstances";
 import { useCategories } from "@/hooks/useCategories";
 import { useMods } from "@/hooks/useMods";
 import { useAppStore, filterInstances } from "@/store/app";
 import { startModAuditJob } from "@/store/mod-audit-job";
 import { useConfigsStore } from "@/store/configsStore";
+import { startInstanceLoadJob, useInstanceLoadJob } from "@/store/instance-load-job";
+import { startDeleteInstanceJob, startDuplicateInstanceJob, useInstanceFileJob } from "@/store/instance-file-job";
+import { startInstanceExportZipJob } from "@/store/export-zip-job";
 import { api } from "@/lib/api";
 import { buildExportDefaultPath } from "@/lib/export-paths";
 import { getResolvedConfigPath } from "@/lib/instance-paths";
 import type {
   ExportInstanceZipInput,
   Instance,
+  LoaderType,
   UpdateInstanceInput,
 } from "@/lib/types";
-
-type PreloadState =
-  | { status: "idle"; step: string; error: null }
-  | { status: "loading"; step: string; error: null }
-  | { status: "error"; step: string; error: string };
 
 type ImportProgressState =
   | { active: false; current: 0; total: 0; fileName: ""; error: null }
@@ -58,10 +60,11 @@ export function InstancesPage() {
   const queryClient = useQueryClient();
   const { data: instances = [], isLoading } = useInstances();
   const createMutation = useCreateInstance();
-  const deleteMutation = useDeleteInstance();
   const { selectedInstanceId, setSelectedInstance } = useAppStore();
   const setConfigTree = useConfigsStore((state) => state.setConfigTree);
   const [instanceSearch, setInstanceSearch] = useState("");
+  const [loaderFilter, setLoaderFilter] = useState<LoaderType | "all">("all");
+  const [versionFilter, setVersionFilter] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const [editingInstance, setEditingInstance] = useState<Instance | null>(null);
   const [pendingExportInstance, setPendingExportInstance] = useState<Instance | null>(null);
@@ -69,11 +72,8 @@ export function InstancesPage() {
   const [deleteInstanceName, setDeleteInstanceName] = useState("");
   const [deleteInstanceFiles, setDeleteInstanceFiles] = useState(false);
   const [newDir, setNewDir] = useState("");
-  const [preload, setPreload] = useState<PreloadState>({
-    status: "idle",
-    step: "",
-    error: null,
-  });
+  const instanceLoadRunning = useInstanceLoadJob((job) => job.status === "running");
+  const instanceFileRunning = useInstanceFileJob((job) => job.status === "running");
   const [importProgress, setImportProgress] = useState<ImportProgressState>({
     active: false,
     current: 0,
@@ -88,8 +88,11 @@ export function InstancesPage() {
     resetCreateDraft(setShowCreate, setNewDir);
 
   const filtered = useMemo(
-    () => filterInstances(instances, instanceSearch),
-    [instances, instanceSearch]
+    () => filterInstances(instances, instanceSearch).filter((instance) =>
+      (loaderFilter === "all" || instance.loader === loaderFilter) &&
+      (versionFilter === "" || (versionFilter === "__unset__" ? !instance.mcVersion : instance.mcVersion === versionFilter))
+    ),
+    [instances, instanceSearch, loaderFilter, versionFilter]
   );
 
   const updateMutation = useMutation({
@@ -100,16 +103,13 @@ export function InstancesPage() {
     },
   });
 
-  const exportMutation = useMutation({
-    mutationFn: (input: ExportInstanceZipInput) => api.instances.exportZip(input),
-  });
-
   const handleCreate = async () => {
     if (!newDir.trim()) {
       window.alert("Please select a game directory.");
       return;
     }
 
+    const settings = await api.settings.get();
     const instance = await createMutation.mutateAsync({
       name: "",
       gameDir: newDir.trim(),
@@ -117,110 +117,12 @@ export function InstancesPage() {
       mcVersion: null,
     });
 
-    const settings = await api.settings.get();
-    if (settings.autoScanOnInstanceAdd) {
-      await preloadInstanceContent(instance, settings.autoAuditAfterScan);
-    } else {
-      setSelectedInstance(instance.id);
-      queryClient.invalidateQueries({ queryKey: ["instances"] });
-      resetCreateForm();
-    }
-  };
-
-  const preloadInstanceContent = async (instance: Instance, auditAfterScan: boolean) => {
-    setPreload({
-      status: "loading",
-      step: "Scanning mods, DSR pack folders, and config files...",
-      error: null,
-    });
     setSelectedInstance(instance.id);
-
-    try {
-      const [
-        modsResult,
-        resourcePacksResult,
-        shaderPacksResult,
-        datapacksResult,
-        configResult,
-      ] =
-        await Promise.allSettled([
-          api.mods.scan(instance.id),
-          api.packs.scan(instance.id, "resourcePack"),
-          api.packs.scan(instance.id, "shaderPack"),
-          api.packs.scan(instance.id, "datapack"),
-          api.configs.scanTree(getResolvedConfigPath(instance)),
-        ]);
-
-      const failures = [
-        preloadFailure("Mods", modsResult),
-        preloadFailure("DSR resource packs", resourcePacksResult),
-        preloadFailure("DSR shader packs", shaderPacksResult),
-        preloadFailure("DSR datapacks", datapacksResult),
-        preloadFailure("Configs", configResult),
-      ].filter(Boolean);
-
-      if (configResult.status === "fulfilled") {
-        setConfigTree(configResult.value);
-      }
-
-      await Promise.allSettled([
-        ...SHARED_INSTANCE_QUERY_KEYS.map((queryKey) =>
-          queryClient.invalidateQueries({ queryKey })
-        ),
-        queryClient.invalidateQueries({ queryKey: ["instances"] }),
-        queryClient.invalidateQueries({ queryKey: ["mods", instance.id] }),
-        queryClient.invalidateQueries({
-          queryKey: ["mod-integrity-audit", instance.id],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["packs", instance.id, "resourcePack"],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["packs", instance.id, "shaderPack"],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["packs", instance.id, "datapack"],
-        }),
-        queryClient.invalidateQueries({ queryKey: ["categories", instance.id] }),
-        queryClient.prefetchQuery({
-          queryKey: ["mods", instance.id],
-          queryFn: () => api.mods.list(instance.id),
-        }),
-        queryClient.prefetchQuery({
-          queryKey: ["packs", instance.id, "resourcePack"],
-          queryFn: () => api.packs.list(instance.id, "resourcePack"),
-        }),
-        queryClient.prefetchQuery({
-          queryKey: ["packs", instance.id, "shaderPack"],
-          queryFn: () => api.packs.list(instance.id, "shaderPack"),
-        }),
-        queryClient.prefetchQuery({
-          queryKey: ["packs", instance.id, "datapack"],
-          queryFn: () => api.packs.list(instance.id, "datapack"),
-        }),
-      ]);
-
-      if (auditAfterScan && modsResult.status === "fulfilled") {
-        startModAuditJob(instance.id, queryClient);
-      }
-
-      if (failures.length > 0) {
-        setPreload({
-          status: "error",
-          step: "The instance was created, but some content could not be pre-loaded.",
-          error: failures.join("\n"),
-        });
-        return;
-      }
-
-      setPreload({ status: "idle", step: "", error: null });
-      resetCreateForm();
-    } catch (error) {
-      setPreload({
-        status: "error",
-        step: "The instance was created, but content pre-loading failed.",
-        error: String(error),
-      });
+    resetCreateForm();
+    if (settings.autoScanOnInstanceAdd) {
+      startInstanceLoadJob(instance, settings.autoAuditAfterScan, queryClient);
+    } else {
+      void queryClient.invalidateQueries({ queryKey: ["instances"] });
     }
   };
 
@@ -394,11 +296,11 @@ export function InstancesPage() {
       return;
     }
 
-    await exportMutation.mutateAsync({
+    startInstanceExportZipJob(instance, {
       instanceId: instance.id,
       outputPath: exportPath,
       ...options,
-    });
+    }, queryClient);
     setPendingExportInstance(null);
   };
 
@@ -408,16 +310,9 @@ export function InstancesPage() {
     setDeleteInstanceFiles(false);
   };
 
-  const handleDelete = async () => {
+  const handleDelete = () => {
     if (!pendingDeleteInstance) return;
-    await deleteMutation.mutateAsync({
-      id: pendingDeleteInstance.id,
-      deleteFiles: deleteInstanceFiles,
-    });
-
-    if (selectedInstanceId === pendingDeleteInstance.id) {
-      setSelectedInstance(null);
-    }
+    if (!startDeleteInstanceJob(pendingDeleteInstance, deleteInstanceFiles, queryClient)) return;
     if (editingInstance?.id === pendingDeleteInstance.id) {
       setEditingInstance(null);
     }
@@ -426,102 +321,104 @@ export function InstancesPage() {
     setDeleteInstanceFiles(false);
   };
 
-  const description =
-    instances.length > 0 ? (
-      <>
-        Manage modpack profiles and instance folders
-        <span className="ml-1 text-[var(--color-foreground)]">
-          - {filtered.length} of {instances.length} shown
-        </span>
-      </>
-    ) : (
-      "Manage modpack profiles and instance folders"
-    );
-
   return (
     <div className="flex flex-col gap-5">
       <PageShell
         title="Instances"
-        description={description}
         controls={
-          <>
-            <Button variant="outline" onClick={handleImport} disabled={importProgress.active}>
-              {importProgress.active ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Import className="h-4 w-4" />
-              )}
-              {importProgress.active ? "Importing ZIP" : "Import ZIP"}
-            </Button>
-            <Button onClick={() => setShowCreate(true)} disabled={importProgress.active}>
-              <Plus className="h-4 w-4" />
-              New Instance
-            </Button>
-          </>
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <Button variant="ghost" className="bg-transparent hover:bg-transparent data-[state=open]:text-[var(--color-primary)]" aria-label="Instance actions">
+                <Menu aria-hidden="true" className="h-4 w-4" />
+                Actions
+              </Button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content align="end" sideOffset={6} className="modly-dropdown-motion z-50 w-48 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)]">
+                <DropdownMenu.Item disabled={importProgress.active || instanceLoadRunning} onSelect={() => setShowCreate(true)} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-sm px-3 py-2 text-sm outline-none data-[highlighted]:text-[var(--color-primary)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50">
+                  <Plus aria-hidden="true" className="h-4 w-4" />New Instance
+                </DropdownMenu.Item>
+                <DropdownMenu.Item disabled={importProgress.active} onSelect={() => void handleImport()} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-sm px-3 py-2 text-sm outline-none data-[highlighted]:text-[var(--color-primary)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50">
+                  <Import aria-hidden="true" className="h-4 w-4" />Import ZIP
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
         }
       />
 
       <PageToolbar
         search={
-          <PageSearchBar
-            value={instanceSearch}
-            onChange={setInstanceSearch}
-            placeholder="Search instances by name, path, version..."
-            activityLabel="instances"
-          />
+          <div className="flex min-w-[12rem] max-w-lg flex-1 items-center gap-2">
+            <PageSearchBar
+              value={instanceSearch}
+              onChange={setInstanceSearch}
+              placeholder="Search instances by name, path, version..."
+              clearable
+              activityLabel="instances"
+            />
+            <InstanceFilters
+              instances={instances}
+              loader={loaderFilter}
+              version={versionFilter}
+              onLoaderChange={setLoaderFilter}
+              onVersionChange={setVersionFilter}
+              onClear={() => { setInstanceSearch(""); setLoaderFilter("all"); setVersionFilter(""); }}
+              showClear={instanceSearch.trim().length > 0 || loaderFilter !== "all" || versionFilter !== ""}
+            />
+          </div>
         }
       />
 
-      {showCreate && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Create Instance</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
+      <Dialog open={showCreate} onOpenChange={(open) => {
+        if (createMutation.isPending) return;
+        if (open) setShowCreate(true);
+        else resetCreateForm();
+      }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Create Instance</DialogTitle>
+            <DialogDescription className="sr-only">Select a game directory to create an instance.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
             <div className="space-y-2">
-              <div className="space-y-2">
-                <Label>Game Directory *</Label>
-                <div className="flex gap-2">
-                  <Input
-                    value={newDir}
-                    onChange={(e) => setNewDir(e.target.value)}
-                    placeholder="C:\\Games\\MyModpack"
-                    aria-required="true"
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    onClick={handlePickCreateDir}
-                    aria-label="Select game directory"
-                    title="Select game directory"
-                  >
-                    <FolderOpen className="h-4 w-4" />
-                  </Button>
-                </div>
+              <Label htmlFor="new-instance-game-dir">Game Directory *</Label>
+              <div className="relative">
+                <Input
+                  id="new-instance-game-dir"
+                  value={newDir}
+                  onChange={(e) => setNewDir(e.target.value)}
+                  placeholder="C:\\Games\\MyModpack"
+                  aria-required="true"
+                  className="pr-11"
+                />
+                <span className="absolute right-0.5 top-1/2 -translate-y-1/2">
+                  <Tooltip content="Browse game directory">
+                    <Button type="button" variant="ghost" size="icon" className="h-8 w-8 bg-transparent text-[var(--color-muted-foreground)] hover:bg-transparent hover:text-[var(--color-primary)]" onClick={handlePickCreateDir} aria-label="Browse game directory">
+                      <FolderOpen aria-hidden="true" className="h-4 w-4" />
+                    </Button>
+                  </Tooltip>
+                </span>
               </div>
             </div>
-            <p className="text-xs text-[var(--color-muted-foreground)]">
-              Modly creates the instance, then reads this folder to detect its name, loader, and Minecraft version. You can edit any detected value afterward.
-            </p>
-            <div className="flex gap-2">
-              <Button
-                onClick={handleCreate}
-                disabled={createMutation.isPending || preload.status === "loading"}
-              >
-                Create
-              </Button>
+            <div className="flex justify-end gap-2">
               <Button
                 variant="ghost"
-                onClick={() => setShowCreate(false)}
-                disabled={preload.status === "loading"}
+                onClick={resetCreateForm}
+                disabled={createMutation.isPending}
               >
                 Cancel
               </Button>
+              <Button
+                onClick={() => void handleCreate()}
+                disabled={createMutation.isPending || instanceLoadRunning}
+              >
+                Create
+              </Button>
             </div>
-          </CardContent>
-        </Card>
-      )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <ImportProgressOverlay
         state={importProgress}
@@ -535,11 +432,6 @@ export function InstancesPage() {
           })
         }
       />
-      <InstancePreloadOverlay
-        state={preload}
-        onClose={() => setPreload({ status: "idle", step: "", error: null })}
-      />
-
       {isLoading ? (
         <InstanceGridSkeleton />
       ) : filtered.length === 0 ? (
@@ -547,7 +439,7 @@ export function InstancesPage() {
           <CardContent className="flex h-48 flex-col items-center justify-center gap-2 p-6">
             <p className="text-[var(--color-muted-foreground)]">
               {instances.length > 0
-                ? "No instances match your search"
+                ? "No instances match your search or filters"
                 : "No instances yet"}
             </p>
             {instances.length === 0 ? (
@@ -556,8 +448,8 @@ export function InstancesPage() {
                 Create instance
               </Button>
             ) : (
-              <Button variant="outline" onClick={() => setInstanceSearch("")}>
-                Clear search
+              <Button variant="outline" onClick={() => { setInstanceSearch(""); setLoaderFilter("all"); setVersionFilter(""); }}>
+                Clear filters
               </Button>
             )}
           </CardContent>
@@ -569,18 +461,14 @@ export function InstancesPage() {
               key={instance.id}
               instance={instance}
               selected={selectedInstanceId === instance.id}
+              fileJobRunning={instanceFileRunning}
               onClick={() => {
                 setSelectedInstance(instance.id);
               }}
               onEdit={() => setEditingInstance(instance)}
               onExport={() => setPendingExportInstance(instance)}
               onOpenFolder={() => api.files.openInExplorer(instance.gameDir)}
-              onDuplicate={async () => {
-                const name = `${instance.name} (Copy)`;
-                const dir = `${instance.gameDir}_copy`;
-                await api.instances.duplicate(instance.id, name, dir);
-                queryClient.invalidateQueries({ queryKey: ["instances"] });
-              }}
+              onDuplicate={() => { startDuplicateInstanceJob(instance, queryClient); }}
               onDelete={() => {
                 confirmDelete(instance);
               }}
@@ -594,7 +482,7 @@ export function InstancesPage() {
         description={`Type "${pendingDeleteInstance?.name ?? ""}" to confirm deletion.`}
         confirmLabel={deleteInstanceFiles ? "Delete Instance and Files" : "Delete Instance"}
         onConfirm={() => {
-          void handleDelete();
+          handleDelete();
         }}
         onOpenChange={(open) => {
           if (!open) {
@@ -606,7 +494,7 @@ export function InstancesPage() {
         confirmDisabled={
           !pendingDeleteInstance ||
           deleteInstanceName.trim() !== pendingDeleteInstance.name ||
-          deleteMutation.isPending
+          instanceFileRunning
         }
       >
         <div className="space-y-4">
@@ -644,7 +532,6 @@ export function InstancesPage() {
         open={pendingExportInstance !== null}
         mods={exportMods}
         categories={exportCategories}
-        exporting={exportMutation.isPending}
         onOpenChange={(open) => !open && setPendingExportInstance(null)}
         onConfirm={handleExport}
       />
@@ -658,15 +545,10 @@ export function InstancesPage() {
           setEditingInstance(null);
         }}
         saving={updateMutation.isPending}
-        onExport={async (instance) => {
-          setPendingExportInstance(instance);
-        }}
-        exporting={exportMutation.isPending}
       />
     </div>
   );
 }
-
 function InstanceGridSkeleton() {
   return (
     <div aria-busy="true" aria-label="Loading instances" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -749,68 +631,6 @@ function ImportProgressOverlay({
                 </span>
               </div>
             </div>
-            {state.error && (
-              <pre className="mt-4 max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-xs text-[var(--color-muted-foreground)]">
-                {state.error}
-              </pre>
-            )}
-            {!loading && (
-              <Button className="mt-5" onClick={onClose}>
-                Close
-              </Button>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function InstancePreloadOverlay({
-  state,
-  onClose,
-}: {
-  state: PreloadState;
-  onClose: () => void;
-}) {
-  if (state.status === "idle") return null;
-
-  const loading = state.status === "loading";
-
-  return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 px-4"
-      role="alertdialog"
-      aria-modal="true"
-      aria-labelledby="instance-preload-title"
-      aria-describedby="instance-preload-description"
-    >
-      <div className="w-full max-w-md rounded-lg border border-[var(--color-border)] bg-[var(--color-card)] p-6 shadow-2xl">
-        <div className="flex items-start gap-4">
-          <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[var(--color-muted)]">
-            {loading ? (
-              <Loader2 className="h-5 w-5 animate-spin text-[var(--color-primary)]" />
-            ) : state.error ? (
-              <XCircle className="h-5 w-5 text-[var(--color-destructive)]" />
-            ) : (
-              <CheckCircle2 className="h-5 w-5 text-[var(--color-accent)]" />
-            )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 id="instance-preload-title" className="text-base font-semibold">
-              {loading ? "Loading instance" : "Load failed"}
-            </h2>
-            <p
-              id="instance-preload-description"
-              className="mt-2 text-sm text-[var(--color-muted-foreground)]"
-            >
-              {state.step}
-            </p>
-            {loading && (
-              <div className="mt-5 h-2 overflow-hidden rounded-full bg-[var(--color-muted)]">
-                <div className="h-full w-1/2 animate-[splash-progress_1.15s_ease-in-out_infinite] rounded-full bg-gradient-to-r from-[var(--color-primary)] to-[var(--color-accent)]" />
-              </div>
-            )}
             {state.error && (
               <pre className="mt-4 max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-xs text-[var(--color-muted-foreground)]">
                 {state.error}

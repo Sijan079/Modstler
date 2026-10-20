@@ -52,8 +52,8 @@ import { startModScanJob, useModScanJob } from "@/store/mod-scan-job";
 import { startModAuditJob, useModAuditJob } from "@/store/mod-audit-job";
 import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { buildExportDefaultPath } from "@/lib/export-paths";
+import { startModsExportZipJob, useExportZipJob } from "@/store/export-zip-job";
 import type {
-  ExportModsZipInput,
   ChangeRequest,
   Instance,
   ModFile,
@@ -120,9 +120,7 @@ function ModsWorkspace({
   const deletionRunning = useModDeletionJob((job) => job.status === "running");
   const updateMetaMutation = useUpdateModMetadata();
   const bulkUpdateMetaMutation = useBulkUpdateModMetadata();
-  const exportZipMutation = useMutation({
-    mutationFn: (input: ExportModsZipInput) => api.instances.exportModsZip(input),
-  });
+  const exportRunning = useExportZipJob((job) => job.status === "running");
 
   const [modSearch, setModSearch] = useState("");
   const [filters, setFilters] = useState<ModListFilters>(defaultFilters);
@@ -325,13 +323,13 @@ function ModsWorkspace({
     });
     if (!exportPath) return;
 
-    await exportZipMutation.mutateAsync({
+    startModsExportZipJob(instance, {
       instanceId: instance.id,
       outputPath: exportPath,
       modAudience: options.modAudience,
       modCategoryId: options.modCategoryId,
       modState: options.modState,
-    });
+    }, queryClient);
     setExportDialogOpen(false);
   };
 
@@ -443,7 +441,7 @@ function ModsWorkspace({
                   <ToolMenuItem
                     icon={FileDown}
                     label="Export ZIP"
-                    disabled={!instanceId || mods.length === 0 || exportZipMutation.isPending}
+                    disabled={!instanceId || mods.length === 0 || exportRunning}
                     onClick={handleOpenExportModsZip}
                   />
                   <ToolMenuItem icon={RefreshCw} label="Restore mod change" disabled={!instanceId} onClick={showBackups} />
@@ -469,6 +467,7 @@ function ModsWorkspace({
               placeholder="Search mods by name, file, version, category..."
               activityLabel="mods"
               activityContext={selectedInstance?.name}
+              clearable
             />
             <ModFilters
               filters={filters}
@@ -641,7 +640,6 @@ function ModsWorkspace({
         mode="mods"
         mods={mods}
         categories={categories}
-        exporting={exportZipMutation.isPending}
         onOpenChange={setExportDialogOpen}
         onConfirm={handleConfirmExportModsZip}
       />

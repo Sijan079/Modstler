@@ -101,7 +101,7 @@ pub async fn update_instance(input: UpdateInstanceInput) -> Result<Instance, Str
 
 #[command]
 pub async fn delete_instance(id: String, delete_files: bool) -> Result<(), String> {
-    with_state(|state| {
+    tauri::async_runtime::spawn_blocking(move || with_state(|state| {
         let instance = state
             .db
             .get_instance(&id)
@@ -125,7 +125,9 @@ pub async fn delete_instance(id: String, delete_files: bool) -> Result<(), Strin
                 None,
             )
             .map_err(|e| e.to_string())
-    })
+    }))
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[command]
@@ -134,7 +136,7 @@ pub async fn duplicate_instance(
     new_name: String,
     new_game_dir: String,
 ) -> Result<Instance, String> {
-    with_state(|state| {
+    tauri::async_runtime::spawn_blocking(move || with_state(|state| {
         let instance = state
             .db
             .duplicate_instance(&id, &new_name, &new_game_dir)
@@ -148,12 +150,14 @@ pub async fn duplicate_instance(
             )
             .map_err(|e| e.to_string())?;
         Ok(instance)
-    })
+    }))
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[command]
 pub async fn export_instance_zip(input: ExportInstanceZipInput) -> Result<(), String> {
-    with_state(|state| {
+    tauri::async_runtime::spawn_blocking(move || with_state(|state| {
         let instance = state
             .db
             .get_instance(&input.instance_id)
@@ -236,12 +240,14 @@ pub async fn export_instance_zip(input: ExportInstanceZipInput) -> Result<(), St
                 Some(&instance.name),
             )
             .map_err(|e| e.to_string())
-    })
+    }))
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[command]
 pub async fn export_mods_zip(input: ExportModsZipInput) -> Result<(), String> {
-    with_state(|state| {
+    tauri::async_runtime::spawn_blocking(move || with_state(|state| {
         let instance = state
             .db
             .get_instance(&input.instance_id)
@@ -277,7 +283,9 @@ pub async fn export_mods_zip(input: ExportModsZipInput) -> Result<(), String> {
                 Some(&instance.name),
             )
             .map_err(|e| e.to_string())
-    })
+    }))
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[command]

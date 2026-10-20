@@ -27,11 +27,11 @@ const navGroups = [
     label: "Content",
     items: [
       { to: "/mods", icon: Package, label: "Mods" },
-      { to: "/health", icon: HeartPulse, label: "Pack Health" },
       { to: "/dependencies", icon: Network, label: "Relationships" },
+      { to: "/updates", icon: RefreshCw, label: "Updates" },
+      { to: "/health", icon: HeartPulse, label: "Pack Health" },
       { to: "/scout", icon: ScanSearch, label: "Discover" },
       { to: "/resource-packs", icon: Image, label: "DSR Packs" },
-      { to: "/updates", icon: RefreshCw, label: "Updates" },
     ],
   },
   {
@@ -85,6 +85,7 @@ export function Sidebar() {
                       {isActive && <span className="absolute inset-y-2 left-0 w-0.5 rounded-r bg-[var(--color-primary)]" />}
                       <Icon className={cn("h-4 w-4 shrink-0", isActive ? "text-[var(--color-primary)]" : "text-[var(--color-muted-foreground)] group-hover:text-[var(--color-secondary-foreground)]")} />
                       <span className="truncate">{label}</span>
+                      {to !== "/mods" && to !== "/dependencies" && to !== "/updates" && to !== "/configs" && <span className="ml-auto rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-[var(--color-muted-foreground)]">DEV</span>}
                     </>
                   )}
                 </NavLink>
@@ -104,7 +105,7 @@ export function Sidebar() {
         >
           <TerminalSquare className="h-4 w-4 text-[var(--color-muted-foreground)]" />
           Activity log
-          <span className="ml-auto text-[10px] text-[var(--color-muted-foreground)]">Local</span>
+          <span className="ml-auto rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-[var(--color-muted-foreground)]">DEV</span>
         </NavLink>
       </div>
     </aside>

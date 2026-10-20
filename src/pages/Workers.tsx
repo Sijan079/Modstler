@@ -1,4 +1,4 @@
-import { RefreshCw, ScanSearch, ShieldCheck, Trash2, Wrench } from "lucide-react";
+import { Archive, Copy, Network, RefreshCw, ScanSearch, ShieldCheck, Trash2, Wrench, FolderSearch } from "lucide-react";
 import { PageShell } from "@/components/layout/PageShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,12 @@ import { useModUpdateJob } from "@/store/mod-update-job";
 import { useModScanJob } from "@/store/mod-scan-job";
 import { useModAuditJob } from "@/store/mod-audit-job";
 import { useModChangeJobLock } from "@/store/mod-change-job-lock";
+import { useRelationshipRebuildJob } from "@/store/relationship-rebuild-job";
+import { useUpdateCheckJob } from "@/store/update-check-job";
+import { useConfigScanJob } from "@/store/config-scan-job";
+import { useInstanceLoadJob } from "@/store/instance-load-job";
+import { useInstanceFileJob } from "@/store/instance-file-job";
+import { useExportZipJob } from "@/store/export-zip-job";
 
 export function WorkersPage() {
   const update = useModUpdateJob();
@@ -15,7 +21,58 @@ export function WorkersPage() {
   const scan = useModScanJob();
   const audit = useModAuditJob();
   const single = useModChangeJobLock();
+  const relationships = useRelationshipRebuildJob();
+  const check = useUpdateCheckJob();
+  const configScan = useConfigScanJob();
+  const instanceLoad = useInstanceLoadJob();
+  const instanceFile = useInstanceFileJob();
+  const exportZip = useExportZipJob();
   const workers = [
+    exportZip.status === "running" ? {
+      name: exportZip.kind === "mods" ? "Export Mods ZIP" : "Export ZIP",
+      icon: Archive,
+      currentMod: `${exportZip.instanceName}: Creating ${exportZip.fileName}`,
+      progress: null,
+      percent: 0,
+      cancelRequested: false,
+      cancel: null,
+    } : null,
+    instanceFile.status === "running" ? {
+      name: instanceFile.kind === "duplicate" ? "Duplicate instance" : "Delete instance",
+      icon: instanceFile.kind === "duplicate" ? Copy : Trash2,
+      currentMod: `${instanceFile.instanceName}: ${instanceFile.currentTask}`,
+      progress: null,
+      percent: 0,
+      cancelRequested: false,
+      cancel: null,
+    } : null,
+    instanceLoad.status === "running" ? {
+      name: "Instance load",
+      icon: FolderSearch,
+      currentMod: `${instanceLoad.instanceName}: ${instanceLoad.cancelRequested ? instanceLoad.waiting ? "Stopping" : "Finishing current scans" : instanceLoad.waiting ? "Waiting for another mod change" : instanceLoad.completed === instanceLoad.total ? "Refreshing instance" : !instanceLoad.modScanDone ? instanceLoad.currentMod || "Scanning mods and folders" : "Reading pack and config folders"}`,
+      progress: `${instanceLoad.completed}/${instanceLoad.total}`,
+      percent: instanceLoad.total ? instanceLoad.completed / instanceLoad.total * 100 : 0,
+      cancelRequested: instanceLoad.cancelRequested,
+      cancel: instanceLoad.cancel,
+    } : null,
+    configScan.status === "running" ? {
+      name: "Config scan",
+      icon: FolderSearch,
+      currentMod: `${configScan.instanceName}: ${configScan.currentFile || "Reading config files"} · ${configScan.processed} entries`,
+      progress: null,
+      percent: 0,
+      cancelRequested: configScan.cancelRequested,
+      cancel: configScan.cancel,
+    } : null,
+    check.status === "running" ? {
+      name: "Update check",
+      icon: RefreshCw,
+      currentMod: check.currentMod || check.instanceName,
+      progress: check.total ? `${check.processed}/${check.total}` : null,
+      percent: check.total ? check.processed / check.total * 100 : 0,
+      cancelRequested: check.cancelRequested,
+      cancel: check.phase === "checking" ? check.cancel : null,
+    } : null,
     update.status === "running" ? {
       name: "Mod updates",
       icon: RefreshCw,
@@ -52,6 +109,15 @@ export function WorkersPage() {
       cancelRequested: audit.cancelRequested,
       cancel: audit.cancel,
     } : null,
+    relationships.status === "running" ? {
+      name: "Relationship rebuild",
+      icon: Network,
+      currentMod: `${relationships.instanceName}: ${relationships.stage}`,
+      progress: relationships.total ? `${relationships.processed}/${relationships.total}` : null,
+      percent: relationships.total ? relationships.processed / relationships.total * 100 : 0,
+      cancelRequested: relationships.cancelRequested,
+      cancel: relationships.cancel,
+    } : null,
     single.activeJob === "single" ? {
       name: "Mod change",
       icon: Wrench,
@@ -87,7 +153,7 @@ export function WorkersPage() {
                   <td className="px-4 py-4 align-middle"><Badge>{worker.cancelRequested ? "Canceling" : "Running"}</Badge></td>
                   <td className="max-w-xs px-4 py-4 align-middle"><p role="status" aria-live="polite" aria-atomic="true" className="break-words">{worker.currentMod}</p></td>
                   <td className="px-4 py-4 align-middle">{worker.progress && <><span>{worker.progress}</span><Progress className="mt-2" value={worker.percent} aria-label={`${worker.name} progress`} /></>}</td>
-                  <td className="px-4 py-3 text-right align-middle">{worker.cancel && <Button variant="outline" size="sm" disabled={worker.cancelRequested} onClick={worker.cancel} aria-label={`Cancel ${worker.name.toLowerCase()}`} title={worker.name === "Mod scan" ? "Stops after the current scan step" : "Stops after the current file change"}>{worker.cancelRequested ? "Canceling" : "Cancel"}</Button>}</td>
+                  <td className="px-4 py-3 text-right align-middle">{worker.cancel && <Button variant="outline" size="sm" disabled={worker.cancelRequested} onClick={worker.cancel} aria-label={`Cancel ${worker.name.toLowerCase()}`} title={worker.name === "Mod scan" ? "Stops after the current scan step" : worker.name === "Update check" ? "Stops after the current mod lookup" : "Stops after the current file change"}>{worker.cancelRequested ? "Canceling" : "Cancel"}</Button>}</td>
                 </tr>
               ))}
             </tbody>

@@ -24,6 +24,7 @@ import type {
   ModRelationshipsForMod,
   ModSuggestion,
   UpdateModMetadataInput,
+  UpdateModRelationshipInput,
   BulkUpdateModMetadataInput,
   UpsertModSuggestionInput,
   InstanceCategory,
@@ -36,6 +37,8 @@ import type {
   UpdatePackItemMetadataInput,
   UpdateInstanceInput,
   ConfigTreeNode,
+  ConfigScanResult,
+  ConfigRemovalResult,
   CheckUpdateTargetInput,
   ConfirmUpdateMatchInput,
   SavedUpdateCheck,
@@ -151,8 +154,14 @@ export const api = {
       invoke<ModFile[]>("bulk_update_mod_metadata", { input }),
     relationshipGraph: (instanceId: string) =>
       invoke<ModRelationshipGraph>("list_instance_relationship_graph", { instanceId }),
+      rescanRelationships: (instanceId: string, jobId: string) =>
+        invoke<{ graph: ModRelationshipGraph; scanned: number; skipped: number }>("rescan_instance_relationships", { instanceId, jobId }),
     relationships: (modId: string) =>
       invoke<ModRelationshipsForMod>("list_mod_relationships", { modId }),
+      setRelationships: (modId: string, relatedMods: UpdateModRelationshipInput[]) =>
+        invoke<ModFile>("set_mod_relationships", { modId, relatedMods }),
+      setRelationshipExcluded: (sourceModId: string, targetModId: string, excluded: boolean) =>
+        invoke<void>("set_mod_relationship_excluded", { sourceModId, targetModId, excluded }),
     upsertSuggestion: (input: UpsertModSuggestionInput) =>
       invoke<ModSuggestion>("upsert_mod_suggestion", { input }),
     resetMetadata: (modId: string) =>
@@ -211,6 +220,11 @@ export const api = {
   configs: {
     scanTree: (configPath: string) =>
       invoke<ConfigTreeNode[]>("scan_config_tree", { configPath }),
+    scanTreeJob: (instanceId: string, jobId: string) =>
+      invoke<ConfigScanResult>("scan_config_tree_job", { instanceId, jobId }),
+    cancelScan: (jobId: string) => invoke<void>("cancel_config_scan", { jobId }),
+    removeUnused: (instanceId: string, paths: string[]) =>
+      invoke<ConfigRemovalResult>("remove_unused_config_items", { instanceId, paths }),
     readFile: (path: string) =>
       invoke<string>("read_config_file", { path }),
     writeFile: (path: string, content: string) =>

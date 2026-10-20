@@ -1,7 +1,6 @@
 import { ChevronRight, FileCode, Folder } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { ConfigTreeNode } from "@/lib/types";
 
@@ -27,7 +26,7 @@ export function ConfigTree({
   }
 
   return (
-    <ScrollArea className="h-full">
+    <div className="modly-modal-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <div className="space-y-1 p-2">
         {nodes.map((node) => (
           <TreeNode
@@ -40,7 +39,7 @@ export function ConfigTree({
           />
         ))}
       </div>
-    </ScrollArea>
+    </div>
   );
 }
 

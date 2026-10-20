@@ -23,6 +23,25 @@ export interface Instance {
   enabledModCount: number;
 }
 
+export interface UnusedConfigCandidate {
+  name: string;
+  path: string;
+  modId: string;
+  isDir: boolean;
+  fileCount: number;
+}
+
+export interface ConfigScanResult {
+  tree: ConfigTreeNode[];
+  unused: UnusedConfigCandidate[];
+  needsModScan: boolean;
+}
+
+export interface ConfigRemovalResult {
+  removed: string[];
+  errors: string[];
+}
+
 export interface InstanceCategory {
   id: string;
   instanceId: string;
@@ -303,7 +322,7 @@ export interface ModDependency {
   side?: ModSide | null;
 }
 
-export type ModRelationshipType = "dependency" | "addon_for";
+export type ModRelationshipType = "related" | "dependency" | "addon_for";
 
 export interface UpdateModRelationshipInput {
   targetModId: string;

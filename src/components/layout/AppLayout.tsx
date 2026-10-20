@@ -4,6 +4,12 @@ import { ModDeletionToast } from "@/components/mods/ModDeletionToast";
 import { ModUpdateToast } from "@/components/mods/ModUpdateToast";
 import { ModScanToast } from "@/components/mods/ModScanToast";
 import { ModAuditToast } from "@/components/mods/ModAuditToast";
+import { RelationshipRebuildToast } from "@/components/mods/RelationshipRebuildToast";
+import { UpdateCheckToast } from "@/components/mods/UpdateCheckToast";
+import { ConfigScanToast } from "@/components/configs/ConfigScanToast";
+import { InstanceLoadToast } from "@/components/instances/InstanceLoadToast";
+import { InstanceFileToast } from "@/components/instances/InstanceFileToast";
+import { ExportZipToast } from "@/components/instances/ExportZipToast";
 
 export function AppLayout() {
   const { pathname } = useLocation();
@@ -19,6 +25,12 @@ export function AppLayout() {
           <ModDeletionToast />
           <ModScanToast />
           <ModAuditToast />
+          <RelationshipRebuildToast />
+          <UpdateCheckToast />
+          <ConfigScanToast />
+          <InstanceLoadToast />
+          <InstanceFileToast />
+          <ExportZipToast />
         </div>
       )}
     </div>

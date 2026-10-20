@@ -16,13 +16,14 @@ use zip::ZipArchive;
 use crate::models::mod_metadata::{
     BulkUpdateModMetadataInput, LoaderKind, ModFile, ModIntegrityAudit, ModIntegrityAuditStatus,
     ModIntegrityReport, ModIntegrityStatus, ModRelationshipGraph, ModRelationshipsForMod, ModSide,
-    ModSuggestion, UpdateModMetadataInput, UpsertModSuggestionInput,
+    ModSuggestion, UpdateModMetadataInput, UpdateModRelationshipInput, UpsertModSuggestionInput,
 };
 use crate::models::updates::UpdateMatchConfidence;
 use crate::services::change_plan::refresh_pack_truth_snapshot;
 use crate::services::hash_service::{hash_file, hash_file_sha512};
 use crate::services::mod_parser::{
     fallback_metadata, mod_homepage, parse_mod_jar, parse_mod_jar_for_loader,
+    parse_mod_jar_observed_for_loader,
 };
 use crate::services::pack_truth::{scan_pack_integrity, scan_pack_truth};
 use crate::services::scanner::scan_mods_directory;
@@ -371,6 +372,10 @@ pub async fn scan_instance_mods(
             state
                 .db
                 .remove_unscanned_mods(&instance_id, &scanned_paths)
+                .map_err(|e| e.to_string())?;
+            state
+                .db
+                .remember_config_mod_ids(&instance_id, &results)
                 .map_err(|e| e.to_string())?;
 
             Ok(results)
@@ -942,6 +947,34 @@ pub async fn list_mod_relationships(mod_id: String) -> Result<ModRelationshipsFo
 }
 
 #[command]
+pub async fn set_mod_relationships(
+    mod_id: String,
+    related_mods: Vec<UpdateModRelationshipInput>,
+) -> Result<ModFile, String> {
+    with_state(|state| {
+        state.db.replace_mod_relationships(&mod_id, &related_mods)
+            .map_err(|e| e.to_string())?;
+        state.db.get_mod_by_id(&mod_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Mod not found".to_string())
+    })
+}
+
+#[command]
+pub async fn set_mod_relationship_excluded(
+    source_mod_id: String,
+    target_mod_id: String,
+    excluded: bool,
+) -> Result<(), String> {
+    with_state(|state| {
+        state
+            .db
+            .set_mod_relationship_excluded(&source_mod_id, &target_mod_id, excluded)
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[command]
 pub async fn list_instance_relationship_graph(
     instance_id: String,
 ) -> Result<ModRelationshipGraph, String> {
@@ -951,6 +984,91 @@ pub async fn list_instance_relationship_graph(
             .get_instance_relationship_graph(&instance_id)
             .map_err(|e| e.to_string())
     })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationshipRescanResult {
+    graph: ModRelationshipGraph,
+    scanned: usize,
+    skipped: usize,
+}
+
+#[command]
+pub async fn rescan_instance_relationships(
+    instance_id: String,
+    job_id: String,
+    app: tauri::AppHandle,
+) -> Result<RelationshipRescanResult, String> {
+    let flag = scan_jobs()
+        .lock()
+        .map_err(|_| "Scan jobs unavailable")?
+        .entry(job_id.clone())
+        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+        .clone();
+    let _guard = ScanJobGuard(Some(job_id.clone()));
+
+    tauri::async_runtime::spawn_blocking(move || with_state(|state| {
+        let instance = state
+            .db
+            .get_instance(&instance_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Instance not found".to_string())?;
+        let mods = state.db.list_mods(&instance_id).map_err(|e| e.to_string())?;
+        let total = mods.len();
+        let mut scanned = 0;
+        let mut skipped = 0;
+
+        for (index, mod_file) in mods.iter().enumerate() {
+            if flag.load(Ordering::Relaxed) {
+                return Err("Scan canceled".to_string());
+            }
+            let _ = app.emit("modly:relationship-rescan-progress", serde_json::json!({
+                "jobId": job_id, "processed": index, "total": total, "currentMod": mod_file.file_name,
+            }));
+
+            match parse_mod_jar_observed_for_loader(
+                Path::new(&mod_file.file_path),
+                LoaderKind::from_str(instance.loader.as_str()),
+            ) {
+                Ok(Some((parsed, _))) => {
+                    if flag.load(Ordering::Relaxed) {
+                        return Err("Scan canceled".to_string());
+                    }
+                    let mut metadata = mod_file.metadata.clone().unwrap_or_else(|| parsed.clone());
+                    metadata.dependencies = parsed.dependencies;
+                    metadata.provided_mod_ids = parsed.provided_mod_ids;
+                    if (!metadata.customized || metadata.mod_id.is_none()) && parsed.mod_id.is_some() {
+                        metadata.mod_id = parsed.mod_id;
+                    }
+                    state.db.update_mod_relationship_metadata(&mod_file.id, &metadata)
+                        .map_err(|e| e.to_string())?;
+                    scanned += 1;
+                }
+                Ok(None) => skipped += 1,
+                Err(error) => {
+                    skipped += 1;
+                    let _ = state.db.append_log(
+                        "warn",
+                        &format!("Relationship scan skipped {}: {error}", mod_file.file_name),
+                        Some(&instance.name),
+                    );
+                }
+            }
+            let _ = app.emit("modly:relationship-rescan-progress", serde_json::json!({
+                "jobId": job_id, "processed": index + 1, "total": total, "currentMod": mod_file.file_name,
+            }));
+        }
+
+        if flag.load(Ordering::Relaxed) {
+            return Err("Scan canceled".to_string());
+        }
+        let graph = state.db.get_instance_relationship_graph(&instance_id)
+            .map_err(|e| e.to_string())?;
+        Ok(RelationshipRescanResult { graph, scanned, skipped })
+    }))
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[command]

@@ -6,15 +6,14 @@ import cytoscape, {
   type LayoutOptions,
 } from "cytoscape";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { Expand, ExternalLink, Filter, Minus, Network, Plus, Save, Sparkles, Trash2 } from "lucide-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { Check, Expand, Filter, Minus, Plus, RefreshCw, Save, Sparkles, X } from "lucide-react";
 import { PageShell } from "@/components/layout/PageShell";
 import { PageSearchBar } from "@/components/layout/PageSearchBar";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ThemedSelect } from "@/components/ui/themed-select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -27,8 +26,7 @@ import {
   useInstanceRelationshipGraph,
   useModrinthProjects,
   useMods,
-  useScanMods,
-  useUpdateModMetadata,
+  useSetModRelationships,
 } from "@/hooks/useMods";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
@@ -36,13 +34,13 @@ import type {
   ModFile,
   ModRelationshipEdge,
   ModRelationshipGraphNode,
-  ModRelationshipType,
   UpdateModRelationshipInput,
 } from "@/lib/types";
 import { useAppStore } from "@/store/app";
+import { startRelationshipRebuildJob, useRelationshipRebuildJob } from "@/store/relationship-rebuild-job";
+import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 
-type EdgeFilter = "all" | ModRelationshipType;
-type GraphNodeRole = "core" | "dependency" | "addon" | "isolated";
+type GraphNodeRole = "connected" | "isolated";
 
 type DerivedNodeMeta = {
   id: string;
@@ -65,35 +63,8 @@ type GraphFocusState = {
   highlightedNodeIds: Set<string>;
 };
 
-type ToastState = { id: number; message: string } | null;
-
-type RescanStep = "scanning" | "refreshing-mods" | "rebuilding-graph";
-
-const RESCAN_STEPS: { key: RescanStep; label: string; description: string; progress: number }[] = [
-  {
-    key: "scanning",
-    label: "Scanning mod jars",
-    description: "Reading installed mods and extracting metadata.",
-    progress: 34,
-  },
-  {
-    key: "refreshing-mods",
-    label: "Refreshing mod records",
-    description: "Reloading the saved mod list for this instance.",
-    progress: 67,
-  },
-  {
-    key: "rebuilding-graph",
-    label: "Rebuilding relationship graph",
-    description: "Matching detected dependencies and rebuilding links.",
-    progress: 100,
-  },
-];
-
 const ROLE_COLORS: Record<GraphNodeRole, string> = {
-  core: "#6f7bf7",
-  dependency: "#15aabf",
-  addon: "#ff9f43",
+  connected: "#6f7bf7",
   isolated: "#6b7280",
 };
 
@@ -133,21 +104,9 @@ const CYTOSCAPE_STYLES: any = [
     },
   },
   {
-    selector: "node.core",
+    selector: "node.connected",
     style: {
       "z-index": 5,
-    },
-  },
-  {
-    selector: "node.dependency",
-    style: {
-      "z-index": 4,
-    },
-  },
-  {
-    selector: "node.addon",
-    style: {
-      "z-index": 3,
     },
   },
   {
@@ -190,10 +149,9 @@ const CYTOSCAPE_STYLES: any = [
     },
   },
   {
-    selector: "edge.addon_for",
+    selector: "edge[relationshipType != 'dependency']",
     style: {
-      width: 2,
-      "line-style": "dashed",
+      "target-arrow-shape": "none",
     },
   },
   {
@@ -252,40 +210,38 @@ function GraphFilterMenu({
   showIsolated: boolean;
   onShowIsolatedChange: (checked: boolean) => void;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
   return (
     <div className="pointer-events-auto absolute right-4 top-4 z-20">
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="border-white/8 bg-[#11151c]/90 text-[var(--color-foreground)] shadow-[0_18px_40px_rgba(0,0,0,0.32)] backdrop-blur hover:bg-[#171c24]"
-          >
-            <Filter className="h-4 w-4" />
-            Filters
-          </Button>
-        </DropdownMenu.Trigger>
+      <DropdownMenu.Root modal={false} onOpenChange={setMenuOpen}>
+        <Tooltip content="Filter relationships">
+          <DropdownMenu.Trigger asChild>
+            <Button
+              type="button"
+              variant={menuOpen || showIsolated ? "default" : "ghost"}
+              size="icon"
+              aria-label="Filter relationships"
+            >
+              <Filter aria-hidden="true" className="h-4 w-4" />
+            </Button>
+          </DropdownMenu.Trigger>
+        </Tooltip>
         <DropdownMenu.Portal>
           <DropdownMenu.Content
             align="end"
-            sideOffset={8}
-            className="modly-dropdown-motion z-50 min-w-52 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 shadow-lg"
+            sideOffset={6}
+            className="modly-dropdown-motion z-50 min-w-48 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)] outline-none"
           >
             <DropdownMenu.CheckboxItem
               checked={showIsolated}
               onCheckedChange={(checked) => onShowIsolatedChange(checked === true)}
-              className="flex cursor-pointer items-center gap-3 rounded px-3 py-2 text-sm outline-none transition-colors hover:bg-[var(--color-muted)] focus:bg-[var(--color-muted)]"
+              onSelect={(event) => event.preventDefault()}
+              className="relative flex min-h-9 cursor-pointer items-center rounded px-2 pr-7 text-sm text-[var(--color-foreground)] outline-none data-[highlighted]:text-[var(--color-primary)] data-[state=checked]:text-[var(--color-primary)]"
             >
-              <div className="flex h-4 w-4 items-center justify-center rounded border border-[var(--color-input)] bg-[var(--color-card)] text-[10px]">
-                {showIsolated ? "✓" : ""}
-              </div>
-              <div className="flex flex-col">
-                <span>Show isolated mods</span>
-                <span className="text-xs text-[var(--color-muted-foreground)]">
-                  Render mods with no relationships
-                </span>
-              </div>
+              <span>Show isolated mods</span>
+              <DropdownMenu.ItemIndicator className="absolute right-2 text-[var(--color-primary)]">
+                <Check aria-hidden="true" className="h-4 w-4" />
+              </DropdownMenu.ItemIndicator>
             </DropdownMenu.CheckboxItem>
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
@@ -304,9 +260,9 @@ export function RelationshipsPage() {
   const { data: mods = [] } = useMods(instanceId);
   const { data: graph = null, isLoading: graphLoading } =
     useInstanceRelationshipGraph(instanceId);
-  const scanModsMutation = useScanMods();
+  const rebuildStatus = useRelationshipRebuildJob((job) => job.status);
+  const activeModChangeJob = useModChangeJobLock((job) => job.activeJob);
 
-  const [edgeFilter, setEdgeFilter] = useState<EdgeFilter>("all");
   const [activeModId, setActiveModId] = useState<string | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedPath = searchParams.get("mod");
@@ -318,9 +274,6 @@ export function RelationshipsPage() {
   }, [linkedPath, mods, setSearchParams]);
   const [search, setSearch] = useState("");
   const [showIsolated, setShowIsolated] = useState(false);
-  const [toast, setToast] = useState<ToastState>(null);
-  const [isRescanning, setIsRescanning] = useState(false);
-  const [rescanStep, setRescanStep] = useState<RescanStep>("scanning");
 
   const searchedMod = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -362,18 +315,17 @@ export function RelationshipsPage() {
   );
 
   const focusModId = activeModId ?? searchedMod?.id ?? null;
-  const selectedMod = mods.find((mod) => mod.id === focusModId) ?? null;
+  const selectedMod = mods.find((mod) => mod.id === activeModId) ?? null;
 
   const graphState = useMemo(
     () =>
       buildDerivedGraphState(
         graph?.nodes ?? [],
         graph?.edges ?? [],
-        edgeFilter,
         showIsolated,
         modIconByModId
       ),
-    [edgeFilter, graph?.edges, graph?.nodes, modIconByModId, showIsolated]
+    [graph?.edges, graph?.nodes, modIconByModId, showIsolated]
   );
 
   const focusState = useMemo(
@@ -381,68 +333,40 @@ export function RelationshipsPage() {
     [focusModId, graphState.visibleEdges]
   );
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 2600);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
-
-  const showToast = (message: string) => {
-    setToast({ id: Date.now(), message });
-  };
-
-  const activeRescanStep =
-    RESCAN_STEPS.find((step) => step.key === rescanStep) ?? RESCAN_STEPS[0];
-
-  const handleRescanMods = async () => {
-    if (!instanceId || !selectedInstance || isRescanning) return;
-
-    setIsRescanning(true);
-    setRescanStep("scanning");
-    setActiveModId(null);
-
-    try {
-      await scanModsMutation.mutateAsync(instanceId);
-
-      setRescanStep("refreshing-mods");
-      await queryClient.refetchQueries({
-        queryKey: ["mods", instanceId],
-        exact: true,
-      });
-
-      setRescanStep("rebuilding-graph");
-      await queryClient.refetchQueries({
-        queryKey: ["instance-relationship-graph", instanceId],
-        exact: true,
-      });
-
-      await api.files.appendLog(
-        "info",
-        `Relationship rescan completed: ${selectedInstance.name}`,
-        selectedInstance.name
-      );
-      await queryClient.invalidateQueries({ queryKey: ["logs"] });
-      showToast("Relationships rebuilt.");
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Failed to rescan relationships.";
-      showToast(message);
-    } finally {
-      setIsRescanning(false);
-    }
+  const handleRescanMods = () => {
+    if (!instanceId || !selectedInstance) return;
+    startRelationshipRebuildJob(instanceId, selectedInstance.name, queryClient);
   };
 
   return (
     <div className="flex flex-col gap-5">
       <PageShell
-        title="Relationships"
-        description={
-          selectedInstance
-            ? `${selectedInstance.name} relationships`
-            : "Manual mod relationships"
+        title={
+          <ThemedSelect
+            appearance="heading"
+            value={instanceId ?? ""}
+            onValueChange={(value) => setSelectedInstance(value || null)}
+            aria-label="Select instance"
+            disabled={instances.length === 0}
+            placeholder="Select instance"
+            options={instances.map((instance) => ({ value: instance.id, label: instance.name }))}
+          />
         }
         controls={
           <>
+            <Tooltip content="Rebuild relationships">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="bg-transparent hover:bg-transparent"
+                onClick={handleRescanMods}
+                disabled={!instanceId || !!activeModChangeJob}
+                aria-label="Rebuild relationships"
+              >
+                <RefreshCw aria-hidden="true" className={`h-4 w-4 ${rebuildStatus === "running" ? "animate-spin" : ""}`} />
+              </Button>
+            </Tooltip>
             <PageSearchBar
               value={search}
               onChange={setSearch}
@@ -450,24 +374,8 @@ export function RelationshipsPage() {
               className="sm:max-w-xs"
               activityLabel="relationships"
               activityContext={selectedInstance?.name}
+              clearable
             />
-            <ThemedSelect
-              className="min-w-[11rem]"
-              value={instanceId ?? ""}
-              onValueChange={(value) => setSelectedInstance(value || null)}
-              aria-label="Select instance"
-              options={[{ value: "", label: "Select instance" }, ...instances.map((instance) => ({ value: instance.id, label: instance.name }))]}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleRescanMods}
-              disabled={!instanceId || isRescanning}
-            >
-              {isRescanning ? "Rescanning..." : "Rescan Mods"}
-            </Button>
-            <FilterTabs value={edgeFilter} onChange={setEdgeFilter} />
           </>
         }
       />
@@ -478,7 +386,7 @@ export function RelationshipsPage() {
             Select an instance to inspect relationships.
           </CardContent>
         </Card>
-      ) : isRescanning ? null : graphLoading ? (
+      ) : graphLoading ? (
         <RelationshipGraphSkeleton />
       ) : !graph || graph.edges.length === 0 ? (
         <EmptyGraphState
@@ -486,31 +394,8 @@ export function RelationshipsPage() {
           selectedInstanceName={selectedInstance?.name ?? "this instance"}
           onOpenFirst={() => setActiveModId(mods[0]?.id ?? null)}
         />
-      ) : graphState.visibleEdges.length === 0 ? (
-        <Card>
-          <CardContent className="flex h-[32rem] items-center justify-center text-[var(--color-muted-foreground)]">
-            No connected mods match the current relationship filter.
-          </CardContent>
-        </Card>
       ) : (
         <Card className="overflow-hidden">
-          <CardHeader className="border-b border-[var(--color-border)]">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <CardTitle className="flex items-center gap-2">
-                  <Network className="h-5 w-5 text-[var(--color-primary)]" />
-                  Manual Relationship Graph
-                </CardTitle>
-                <p className="mt-1 text-sm text-[var(--color-muted-foreground)]">
-                  Hover for names, search to focus a mod, click to inspect and edit its manual links.
-                </p>
-              </div>
-              <GraphStats
-                nodeCount={graphState.visibleNodes.length}
-                edgeCount={graphState.visibleEdges.length}
-              />
-            </div>
-          </CardHeader>
           <CardContent className="p-0">
             <RelationshipsGraphCanvas
               graphState={graphState}
@@ -526,23 +411,13 @@ export function RelationshipsPage() {
       <RelationshipModal
         mod={selectedMod}
         mods={mods}
+        graphEdges={graph?.edges.filter((edge) => edge.sourceModId === activeModId || edge.targetModId === activeModId) ?? []}
         open={!!selectedMod}
         onOpenChange={(open) => {
           if (!open) setActiveModId(null);
         }}
       />
 
-      <RescanProgressModal
-        open={isRescanning}
-        instanceName={selectedInstance?.name ?? "instance"}
-        step={activeRescanStep}
-      />
-
-      {toast && (
-        <div className="pointer-events-none fixed right-5 top-5 z-50 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] px-4 py-3 text-sm text-[var(--color-foreground)] shadow-xl">
-          {toast.message}
-        </div>
-      )}
     </div>
   );
 }
@@ -564,96 +439,6 @@ function RelationshipGraphSkeleton() {
   );
 }
 
-function RescanProgressModal({
-  open,
-  instanceName,
-  step,
-}: {
-  open: boolean;
-  instanceName: string;
-  step: (typeof RESCAN_STEPS)[number];
-}) {
-  return (
-    <Dialog open={open}>
-      <DialogContent
-        className="max-w-md"
-        onPointerDownOutside={(event) => event.preventDefault()}
-        onEscapeKeyDown={(event) => event.preventDefault()}
-      >
-        <DialogHeader>
-          <DialogTitle>Rebuilding relationships</DialogTitle>
-          <DialogDescription>
-            {instanceName}: {step.description}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span>{step.label}</span>
-              <span>{step.progress}%</span>
-            </div>
-            <div className="h-2 overflow-hidden rounded-full bg-[var(--color-muted)]">
-              <div
-                className="h-full rounded-full bg-[var(--color-primary)] transition-all duration-300"
-                style={{ width: `${step.progress}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2 text-sm text-[var(--color-muted-foreground)]">
-            {RESCAN_STEPS.map((candidate) => (
-              <div key={candidate.key} className="flex items-center justify-between gap-3">
-                <span>{candidate.label}</span>
-                <span>
-                  {candidate.progress < step.progress
-                    ? "Done"
-                    : candidate.key === step.key
-                      ? "Working..."
-                      : "Queued"}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function FilterTabs({
-  value,
-  onChange,
-}: {
-  value: EdgeFilter;
-  onChange: (value: EdgeFilter) => void;
-}) {
-  const items: { value: EdgeFilter; label: string }[] = [
-    { value: "all", label: "All Links" },
-    { value: "dependency", label: "Dependencies" },
-    { value: "addon_for", label: "Add-ons" },
-  ];
-
-  return (
-    <div className="flex items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1">
-      {items.map((item) => (
-        <button
-          key={item.value}
-          type="button"
-          onClick={() => onChange(item.value)}
-          className={`rounded px-3 py-1.5 text-sm ${
-            value === item.value
-              ? "bg-[var(--color-primary)] text-white"
-              : "text-[var(--color-muted-foreground)]"
-          }`}
-        >
-          {item.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function EmptyGraphState({
   mods,
   selectedInstanceName,
@@ -670,7 +455,7 @@ function EmptyGraphState({
           <Sparkles className="h-8 w-8 text-[var(--color-accent)]" />
         </div>
         <div className="max-w-2xl space-y-2">
-          <h2 className="text-2xl font-semibold">No manual relationships yet</h2>
+          <h2 className="text-2xl font-semibold">No relationships yet</h2>
           <p className="text-sm text-[var(--color-muted-foreground)]">
             {selectedInstanceName}
           </p>
@@ -681,21 +466,6 @@ function EmptyGraphState({
         </Button>
       </CardContent>
     </Card>
-  );
-}
-
-function GraphStats({
-  nodeCount,
-  edgeCount,
-}: {
-  nodeCount: number;
-  edgeCount: number;
-}) {
-  return (
-    <div className="flex items-center gap-2 text-xs text-[var(--color-muted-foreground)]">
-      <Badge variant="secondary">{nodeCount} mods</Badge>
-      <Badge variant="secondary">{edgeCount} links</Badge>
-    </div>
   );
 }
 
@@ -753,8 +523,7 @@ function RelationshipsGraphCanvas({
 
     cy.elements().remove();
     cy.add(structureElements);
-    const layout = cy.layout(buildCytoscapeLayout());
-    layout.run();
+    runLowCrossingLayout(cy);
     queueMicrotask(() => {
       if (cy.destroyed()) return;
       const visible = cy.elements(":visible");
@@ -809,24 +578,41 @@ function RelationshipsGraphCanvas({
 function RelationshipModal({
   mod,
   mods,
+  graphEdges,
   open,
   onOpenChange,
 }: {
   mod: ModFile | null;
   mods: ModFile[];
+  graphEdges: ModRelationshipEdge[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const updateModMutation = useUpdateModMetadata();
+  const queryClient = useQueryClient();
+  const updateModMutation = useSetModRelationships();
   const [draftRelatedMods, setDraftRelatedMods] = useState<UpdateModRelationshipInput[]>([]);
-  const [selectedRows, setSelectedRows] = useState<number[]>([]);
-  const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
+  const [draftRequiredByIds, setDraftRequiredByIds] = useState<string[]>([]);
+  const [removedRequiredByIds, setRemovedRequiredByIds] = useState<string[]>([]);
+  const [removedRequiresIds, setRemovedRequiresIds] = useState<string[]>([]);
+  const [removedOutgoingIds, setRemovedOutgoingIds] = useState<string[]>([]);
+  const [requiredByPickerOpen, setRequiredByPickerOpen] = useState(false);
+  const [requiresPickerOpen, setRequiresPickerOpen] = useState(false);
+  const requiredByTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const requiresTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     setDraftRelatedMods(mod?.relatedMods ?? []);
-    setSelectedRows([]);
-    setConfirmDeleteSelected(false);
-  }, [mod?.id, mod?.relatedMods]);
+    setDraftRequiredByIds([]);
+    setRemovedRequiredByIds([]);
+    setRemovedRequiresIds([]);
+    setRemovedOutgoingIds([]);
+    setRequiredByPickerOpen(false);
+    setRequiresPickerOpen(false);
+    setSaveError(null);
+    updateModMutation.reset();
+  }, [mod?.id, open]);
 
   const relationshipOptions = useMemo(
     () =>
@@ -835,227 +621,261 @@ function RelationshipModal({
         .sort((a, b) => getModDisplayName(a).localeCompare(getModDisplayName(b))),
     [mods, mod?.id]
   );
+  const graphLinks = useMemo(() => {
+    if (!mod) return [];
+    const draftTargets = new Set(draftRelatedMods.map((row) => row.targetModId));
+    const seen = new Set<string>();
+    return graphEdges.flatMap((edge) => {
+      const outgoing = edge.sourceModId === mod.id;
+      const otherId = outgoing ? edge.targetModId : edge.sourceModId;
+      if (outgoing && edge.createdAt !== "detected") return [];
+      const direction = edge.relationshipType === "dependency" ? outgoing ? "Requires" : "Required by" : "Related to";
+      const key = `${otherId}:${direction}`;
+      if ((direction === "Related to" && draftTargets.has(otherId)) || seen.has(key)) return [];
+      seen.add(key);
+      return [{ id: edge.id, modId: otherId, name: outgoing ? edge.targetModName : edge.sourceModName, direction }];
+    });
+  }, [graphEdges, mod, draftRelatedMods]);
+  const requiredByLinks = graphLinks.filter((link) => link.direction === "Required by" && !removedRequiredByIds.includes(link.modId));
+  const requiresLinks = graphLinks.filter((link) => link.direction === "Requires" && !removedRequiresIds.includes(link.modId));
+  const relatedLinks = graphLinks.filter((link) => link.direction === "Related to");
+  const requiresDraftRows = draftRelatedMods.map((row, index) => ({ row, index })).filter(({ row }) => row.relationshipType === "dependency");
+  const relatedDraftRows = draftRelatedMods.map((row, index) => ({ row, index })).filter(({ row }) => row.relationshipType !== "dependency");
 
   const isDraftChanged =
     JSON.stringify(draftRelatedMods) !== JSON.stringify(mod?.relatedMods ?? []);
-  const selectedCount = selectedRows.length;
+  const hasChanges = isDraftChanged || draftRequiredByIds.length > 0 || removedRequiredByIds.length > 0 || removedRequiresIds.length > 0 || removedOutgoingIds.length > 0;
 
-  const addRelatedMod = () => {
-    const nextTarget = relationshipOptions.find(
-      (candidate) =>
-        !draftRelatedMods.some((relatedMod) => relatedMod.targetModId === candidate.id)
-    );
-
-    setDraftRelatedMods((current) => [
-      ...current,
-      {
-        targetModId: nextTarget?.id ?? "",
-        relationshipType: "dependency",
-      },
-    ]);
-    setConfirmDeleteSelected(false);
-  };
-
-  const updateRelatedMod = (
-    index: number,
-    patch: Partial<UpdateModRelationshipInput>
-  ) => {
-    setDraftRelatedMods((current) =>
-      current.map((relatedMod, relatedIndex) =>
-        relatedIndex === index ? { ...relatedMod, ...patch } : relatedMod
-      )
-    );
-  };
-
-  const toggleRowSelection = (index: number, checked: boolean) => {
-    setSelectedRows((current) => {
-      if (checked) {
-        return current.includes(index) ? current : [...current, index].sort((a, b) => a - b);
-      }
-      return current.filter((rowIndex) => rowIndex !== index);
-    });
-    setConfirmDeleteSelected(false);
-  };
-
-  const handleDeleteSelected = () => {
-    if (selectedRows.length === 0) return;
-    setConfirmDeleteSelected(true);
-  };
-
-  const confirmBulkDelete = () => {
-    if (selectedRows.length === 0) {
-      setConfirmDeleteSelected(false);
-      return;
+  const removeRelatedMod = (index: number) => {
+    const targetId = draftRelatedMods[index]?.targetModId;
+    if (targetId && mod?.relatedMods.some((link) => link.targetModId === targetId)) {
+      setRemovedOutgoingIds((current) => [...current, targetId]);
     }
-
-    const selectedSet = new Set(selectedRows);
-    setDraftRelatedMods((current) => current.filter((_, index) => !selectedSet.has(index)));
-    setSelectedRows([]);
-    setConfirmDeleteSelected(false);
+    setDraftRelatedMods((current) => current.filter((_, rowIndex) => rowIndex !== index));
   };
 
-  const handleSaveRelationships = () => {
-    if (!mod) return;
-    updateModMutation.mutate(
-      {
-        modId: mod.id,
-        name: mod.metadata?.name ?? mod.fileName.replace(/\.jar$/i, ""),
-        version: mod.metadata?.version ?? "",
-        authors: mod.metadata?.authors ?? [],
-        modrinthUrl: mod.metadata?.modrinthUrl ?? null,
-        sourceUrl: mod.sourceUrl,
-        loader: mod.metadata?.loader ?? "unknown",
-        side: mod.metadata?.side ?? "unknown",
-        modIdField: mod.metadata?.modId ?? null,
-        installedModrinthVersionId:
-          mod.metadata?.installedModrinthVersionId ?? null,
-        categoryIds: mod.categories.map((category) => category.id),
-        relatedMods: draftRelatedMods.filter((relatedMod) => relatedMod.targetModId),
-      },
-      {
-        onSuccess: () => onOpenChange(false),
+  const handleSaveRelationships = async () => {
+    if (!mod || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      if (isDraftChanged) {
+        await updateModMutation.mutateAsync({ modId: mod.id, relatedMods: draftRelatedMods });
       }
-    );
+      if (draftRequiredByIds.length > 0 || removedRequiredByIds.length > 0) {
+        const latestMods = await api.mods.list(mod.instanceId);
+        for (const sourceId of [...draftRequiredByIds, ...removedRequiredByIds]) {
+          const source = latestMods.find((candidate) => candidate.id === sourceId);
+          if (!source) throw new Error("A selected mod is no longer installed.");
+          const adding = draftRequiredByIds.includes(sourceId);
+          const existing = source.relatedMods.find((link) => link.targetModId === mod.id);
+          if (adding ? existing?.relationshipType !== "dependency" : !!existing) {
+            await api.mods.setRelationships(sourceId, [
+              ...source.relatedMods.filter((link) => link.targetModId !== mod.id),
+              ...(adding ? [{ targetModId: mod.id, relationshipType: "dependency" as const }] : []),
+            ]);
+          }
+          await api.mods.setRelationshipExcluded(sourceId, mod.id, !adding);
+        }
+      }
+      for (const targetId of new Set([...removedOutgoingIds, ...removedRequiresIds])) {
+        await api.mods.setRelationshipExcluded(mod.id, targetId, true);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["mods", mod.instanceId] });
+      void queryClient.invalidateQueries({ queryKey: ["instance-relationship-graph", mod.instanceId] });
+      void queryClient.invalidateQueries({ queryKey: ["mod-info-relationships", mod.instanceId] });
+      onOpenChange(false);
+    } catch (error) {
+      setSaveError(String(error));
+    } finally {
+      setSaving(false);
+    }
   };
-
-  const selectedModSourceUrl = buildSelectedModSourceUrl(mod);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-h-[min(85vh,48rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]">
         {!mod ? null : (
           <>
             <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                {getModDisplayName(mod)}
-                {selectedModSourceUrl && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7"
-                    onClick={() => openUrl(selectedModSourceUrl)}
-                    title="Open mod source page"
-                  >
-                    <ExternalLink className="h-4 w-4" />
-                  </Button>
-                )}
-              </DialogTitle>
-              <DialogDescription>
-                Manage this mod&apos;s outgoing manual relationships.
-              </DialogDescription>
+              <DialogTitle>{getModDisplayName(mod)}</DialogTitle>
+              <DialogDescription className="sr-only">Relationships for {getModDisplayName(mod)}</DialogDescription>
             </DialogHeader>
 
-            <Card>
-              <CardHeader className="gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <CardTitle>Outgoing Relationships</CardTitle>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button type="button" variant="outline" size="sm" onClick={addRelatedMod}>
-                      <Plus className="h-4 w-4" />
-                      Add Link
-                    </Button>
-                    {selectedCount > 0 ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={handleDeleteSelected}
-                        className="border border-red-500/40 bg-red-500/10 text-red-600 hover:bg-red-500/20 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        Delete Selected
-                      </Button>
-                    ) : null}
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={handleSaveRelationships}
-                      disabled={updateModMutation.isPending || !isDraftChanged}
-                    >
-                      <Save className="h-4 w-4" />
-                      Save Relationships
-                    </Button>
-                  </div>
-                </div>
-                {confirmDeleteSelected ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm">
-                    <span>Delete {selectedCount} selected link{selectedCount === 1 ? "" : "s"}?</span>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setConfirmDeleteSelected(false)}
-                      >
-                        No
-                      </Button>
-                      <Button type="button" size="sm" onClick={confirmBulkDelete}>
-                        Yes
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
-              </CardHeader>
-              <CardContent className="space-y-3 pt-0">
-                {draftRelatedMods.length === 0 ? (
-                  <p className="text-sm text-[var(--color-muted-foreground)]">
-                    No outgoing relationships yet.
-                  </p>
-                ) : (
-                  <div className="overflow-hidden rounded-lg border border-[var(--color-border)]">
-                    <table className="w-full border-collapse text-sm">
-                      <thead className="bg-[var(--color-muted)]/60 text-left">
-                        <tr className="border-b border-[var(--color-border)]">
-                          <th className="w-12 px-3 py-2" />
-                          <th className="px-3 py-2 font-medium">Related Mod</th>
-                          <th className="w-40 px-3 py-2 font-medium">Type</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {draftRelatedMods.map((row, index) => (
-                          <tr
-                            key={`${row.targetModId || "new"}-${index}`}
-                            className="border-b border-[var(--color-border)] last:border-b-0"
+            <div className="min-h-0 space-y-3 overflow-y-auto pr-2 [scrollbar-color:var(--color-border)_transparent] [scrollbar-width:thin]">
+              <div className="grid items-start gap-5 sm:grid-cols-2">
+                <table className="w-full table-fixed border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-[var(--color-border)]">
+                      <th scope="col" className="font-medium">
+                        <div className="flex items-center justify-between gap-2 pb-1">
+                          <span>Required by</span>
+                          <button
+                            ref={requiredByTriggerRef}
+                            type="button"
+                            aria-label={requiredByPickerOpen ? "Close Required by selector" : "Add Required by mod"}
+                            aria-expanded={requiredByPickerOpen}
+                            aria-controls="required-by-add-picker"
+                            onClick={() => setRequiredByPickerOpen((current) => !current)}
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--color-muted-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"
                           >
-                            <td className="px-3 py-2 align-middle">
-                              <input
-                                type="checkbox"
-                                className="h-4 w-4 rounded border border-[var(--color-input)] bg-[var(--color-card)] accent-[var(--color-primary)]"
-                                checked={selectedRows.includes(index)}
-                                onChange={(event) => toggleRowSelection(index, event.target.checked)}
-                                aria-label={`Select relationship row ${index + 1}`}
-                              />
-                            </td>
-                            <td className="px-3 py-2">
-                              <RelatedModPicker
-                                value={row.targetModId}
-                                options={relationshipOptions}
-                                disabledIds={draftRelatedMods
-                                  .filter((_, existingIndex) => existingIndex !== index)
-                                  .map((existing) => existing.targetModId)}
-                                onChange={(targetModId) => updateRelatedMod(index, { targetModId })}
-                              />
-                            </td>
-                            <td className="px-3 py-2">
-                              <ThemedSelect
-                                className="w-full"
-                                value={row.relationshipType}
-                                onValueChange={(value) =>
-                                  updateRelatedMod(index, {
-                                    relationshipType: value as ModRelationshipType,
-                                  })
-                                }
-                                options={[{ value: "dependency", label: "Dependency" }, { value: "addon_for", label: "Add-on For" }]}
-                              />
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                            <Plus aria-hidden="true" className={`h-4 w-4 transition-transform duration-200 motion-reduce:transition-none ${requiredByPickerOpen ? "rotate-45" : ""}`} />
+                          </button>
+                        </div>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="p-0">
+                        <RelatedModPicker
+                          id="required-by-add-picker"
+                          expanded={requiredByPickerOpen}
+                          onClose={() => {
+                            setRequiredByPickerOpen(false);
+                            requestAnimationFrame(() => requiredByTriggerRef.current?.focus());
+                          }}
+                          value=""
+                          options={relationshipOptions}
+                          disabledIds={requiredByLinks.map((link) => link.modId).concat(draftRequiredByIds)}
+                          onChange={(sourceId) => {
+                            if (removedRequiredByIds.includes(sourceId)) {
+                              setRemovedRequiredByIds((current) => current.filter((id) => id !== sourceId));
+                            } else {
+                              setDraftRequiredByIds((current) => [...current, sourceId]);
+                            }
+                          }}
+                          placeholder="Add a mod..."
+                          ariaLabel="Add a mod that requires this mod"
+                        />
+                      </td>
+                    </tr>
+                    {draftRequiredByIds.map((sourceId) => (
+                      <tr key={sourceId} className="group border-b border-[var(--color-border)]/50">
+                        <td className="py-1.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="min-w-0 flex-1 truncate">
+                              {relationshipOptions.find((candidate) => candidate.id === sourceId)?.metadata?.name ?? relationshipOptions.find((candidate) => candidate.id === sourceId)?.fileName ?? "Unknown mod"}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 shrink-0 bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+                              onClick={() => setDraftRequiredByIds((current) => current.filter((id) => id !== sourceId))}
+                              aria-label="Remove pending required-by mod"
+                            >
+                              <X aria-hidden="true" className="h-4 w-4" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {requiredByLinks.map((link) => (
+                      <tr key={link.id} className="group border-b border-[var(--color-border)]/50 last:border-0">
+                        <td className="py-1.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="min-w-0 flex-1 truncate">{link.name}</span>
+                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100" onClick={() => setRemovedRequiredByIds((current) => [...current, link.modId])} aria-label={`Remove ${link.name} from Required by`}><X aria-hidden="true" className="h-4 w-4" /></Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <table className="w-full table-fixed border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-[var(--color-border)]">
+                      <th scope="col" className="font-medium">
+                        <div className="flex items-center justify-between gap-2 pb-1">
+                          <span>Requires</span>
+                          <button
+                            ref={requiresTriggerRef}
+                            type="button"
+                            aria-label={requiresPickerOpen ? "Close Requires selector" : "Add Requires mod"}
+                            aria-expanded={requiresPickerOpen}
+                            aria-controls="requires-add-picker"
+                            onClick={() => setRequiresPickerOpen((current) => !current)}
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--color-muted-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"
+                          >
+                            <Plus aria-hidden="true" className={`h-4 w-4 transition-transform duration-200 motion-reduce:transition-none ${requiresPickerOpen ? "rotate-45" : ""}`} />
+                          </button>
+                        </div>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="p-0">
+                        <RelatedModPicker
+                          id="requires-add-picker"
+                          expanded={requiresPickerOpen}
+                          onClose={() => {
+                            setRequiresPickerOpen(false);
+                            requestAnimationFrame(() => requiresTriggerRef.current?.focus());
+                          }}
+                          value=""
+                          options={relationshipOptions}
+                          disabledIds={requiresLinks.map((link) => link.modId).concat(draftRelatedMods.map((row) => row.targetModId))}
+                          onChange={(targetModId) => {
+                            if (removedRequiresIds.includes(targetModId)) {
+                              setRemovedRequiresIds((current) => current.filter((id) => id !== targetModId));
+                            } else {
+                              setDraftRelatedMods((current) => [...current, { targetModId, relationshipType: "dependency" }]);
+                              setRemovedOutgoingIds((current) => current.filter((id) => id !== targetModId));
+                            }
+                          }}
+                          placeholder="Add a mod..."
+                          ariaLabel="Add a mod required by this mod"
+                        />
+                      </td>
+                    </tr>
+                    {requiresLinks.map((link) => (
+                      <tr key={link.id} className="group border-b border-[var(--color-border)]/50">
+                        <td className="py-1.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="min-w-0 flex-1 truncate">{link.name}</span>
+                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100" onClick={() => setRemovedRequiresIds((current) => [...current, link.modId])} aria-label={`Remove ${link.name} from Requires`}><X aria-hidden="true" className="h-4 w-4" /></Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {requiresDraftRows.map(({ row, index }) => (
+                      <tr key={`${row.targetModId || "new"}-${index}`} className="group border-b border-[var(--color-border)]/50 last:border-0">
+                        <td className="py-1.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="min-w-0 flex-1 truncate">{relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.metadata?.name ?? relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.fileName ?? "Unknown mod"}</span>
+                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 bg-transparent transition-opacity hover:bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100" onClick={() => removeRelatedMod(index)} aria-label={`Remove relationship with ${relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.metadata?.name ?? "selected mod"}`}><X aria-hidden="true" className="h-4 w-4" /></Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {(relatedLinks.length > 0 || relatedDraftRows.length > 0) && (
+                <div className="space-y-2 pt-2 text-sm">
+                  <p className="font-medium">Related to</p>
+                  <ul className="list-disc space-y-1 pl-6">
+                    {relatedLinks.map((link) => <li key={link.id}>{link.name}</li>)}
+                    {relatedDraftRows.map(({ row, index }) => (
+                      <li key={`${row.targetModId}-${index}`} className="group">
+                        <span>{relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.metadata?.name ?? relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.fileName ?? "Unknown mod"}</span>
+                        <Button type="button" variant="ghost" size="icon" className="ml-2 h-7 w-7 bg-transparent" onClick={() => removeRelatedMod(index)} aria-label="Remove relationship"><X aria-hidden="true" className="h-4 w-4" /></Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {saveError && <p role="alert" className="text-sm text-[var(--color-destructive)]">{saveError}</p>}
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button type="button" onClick={handleSaveRelationships} disabled={saving || !hasChanges}>
+                <Save className="h-4 w-4" />
+                Save
+              </Button>
+            </div>
           </>
         )}
       </DialogContent>
@@ -1064,49 +884,71 @@ function RelationshipModal({
 }
 
 function RelatedModPicker({
+  id,
+  expanded,
+  onClose,
   value,
   options,
   disabledIds,
   onChange,
+  placeholder,
+  ariaLabel,
 }: {
+  id: string;
+  expanded: boolean;
+  onClose: () => void;
   value: string;
   options: ModFile[];
   disabledIds: string[];
   onChange: (targetModId: string) => void;
+  placeholder: string;
+  ariaLabel: string;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const availableOptions = options.filter(
     (candidate) => !disabledIds.includes(candidate.id) || candidate.id === value
   );
 
+  useEffect(() => {
+    if (!expanded) {
+      setMenuOpen(false);
+      return;
+    }
+    const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280;
+    const timer = window.setTimeout(() => setMenuOpen(true), delay);
+    return () => window.clearTimeout(timer);
+  }, [expanded]);
+
+  const handleSelect = (targetModId: string) => {
+    onChange(targetModId);
+    setMenuOpen(false);
+    onClose();
+  };
+
   return (
-    <ThemedSelect
-      className="w-full"
-      value={value}
-      onValueChange={onChange}
-      options={[{ value: "", label: "Select related mod" }, ...availableOptions.map((candidate) => ({ value: candidate.id, label: getModDisplayName(candidate) }))]}
-    />
+    <div id={id} className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
+      <div className="min-h-0 overflow-hidden">
+        <div inert={!expanded} aria-hidden={!expanded} className={`pb-1 pt-2 transition-[opacity,transform] duration-200 motion-reduce:transition-none ${expanded ? "translate-y-0 opacity-100" : "-translate-y-2 opacity-0"}`}>
+          <ThemedSelect
+            className="w-full"
+            value={value}
+            aria-label={ariaLabel}
+            placeholder={placeholder}
+            mutedPlaceholder
+            disabled={!expanded || availableOptions.length === 0}
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            onValueChange={handleSelect}
+            options={availableOptions.map((candidate) => ({ value: candidate.id, label: getModDisplayName(candidate) }))}
+          />
+        </div>
+      </div>
+    </div>
   );
 }
 
 function getModDisplayName(mod: ModFile) {
   return mod.metadata?.name ?? mod.fileName;
-}
-
-function buildSelectedModSourceUrl(mod: ModFile | null) {
-  if (!mod) return null;
-
-  const baseUrl = mod.metadata?.modrinthUrl ?? mod.sourceUrl ?? null;
-  if (!baseUrl) return null;
-
-  if (baseUrl.includes("modrinth.com/mod/") && !baseUrl.includes("/versions")) {
-    return `${baseUrl.replace(/\/$/, "")}/versions`;
-  }
-
-  if (baseUrl.includes("curseforge.com/") && !baseUrl.includes("/files")) {
-    return `${baseUrl.replace(/\/$/, "")}/files`;
-  }
-
-  return baseUrl;
 }
 
 function extractModrinthProjectId(url: string | null) {
@@ -1150,66 +992,30 @@ function escapeHtml(value: string) {
 function buildDerivedGraphState(
   nodes: ModRelationshipGraphNode[],
   allEdges: ModRelationshipEdge[],
-  edgeFilter: EdgeFilter,
   showIsolated: boolean,
   modIconByModId: Map<string, string | null>
 ): DerivedGraphState {
   const degreeCount = new Map<string, number>();
-  const dependencyIncomingCount = new Map<string, number>();
-  const addonOutgoingCount = new Map<string, number>();
 
   for (const node of nodes) {
     degreeCount.set(node.id, 0);
-    dependencyIncomingCount.set(node.id, 0);
-    addonOutgoingCount.set(node.id, 0);
   }
 
   for (const edge of allEdges) {
     degreeCount.set(edge.sourceModId, (degreeCount.get(edge.sourceModId) ?? 0) + 1);
     degreeCount.set(edge.targetModId, (degreeCount.get(edge.targetModId) ?? 0) + 1);
 
-    if (edge.relationshipType === "dependency") {
-      dependencyIncomingCount.set(
-        edge.targetModId,
-        (dependencyIncomingCount.get(edge.targetModId) ?? 0) + 1
-      );
-    }
-
-    if (edge.relationshipType === "addon_for") {
-      addonOutgoingCount.set(
-        edge.sourceModId,
-        (addonOutgoingCount.get(edge.sourceModId) ?? 0) + 1
-      );
-    }
   }
 
-  const visibleEdges =
-    edgeFilter === "all"
-      ? allEdges
-      : allEdges.filter((edge) => edge.relationshipType === edgeFilter);
-
-  const connectedVisibleNodeIds = new Set(
-    visibleEdges.flatMap((edge) => [edge.sourceModId, edge.targetModId])
-  );
+  const visibleEdges = allEdges;
 
   const structuralNodeIds = new Set<string>();
   const nodeMetaById = new Map<string, DerivedNodeMeta>();
   for (const node of nodes) {
     const degree = degreeCount.get(node.id) ?? 0;
-    const dependencyIncoming = dependencyIncomingCount.get(node.id) ?? 0;
-    const addonOutgoing = addonOutgoingCount.get(node.id) ?? 0;
-    const role: GraphNodeRole =
-      degree === 0
-        ? "isolated"
-        : addonOutgoing > 0
-          ? "addon"
-          : dependencyIncoming > 0
-            ? "dependency"
-            : "core";
-    const baseSize =
-      role === "core" ? 60 : role === "dependency" ? 46 : role === "addon" ? 28 : 22;
-    const multiplier =
-      role === "core" ? 4.8 : role === "dependency" ? 4.2 : role === "addon" ? 2.4 : 1.2;
+    const role: GraphNodeRole = degree === 0 ? "isolated" : "connected";
+    const baseSize = role === "connected" ? 52 : 22;
+    const multiplier = role === "connected" ? 4 : 1.2;
     const size = Math.min(112, baseSize + degree * multiplier);
     const monogram = getNodeMonogram(node.label);
 
@@ -1223,11 +1029,7 @@ function buildDerivedGraphState(
     });
 
     if (degree > 0 || showIsolated) {
-      if (edgeFilter === "all") {
-        structuralNodeIds.add(node.id);
-      } else if (connectedVisibleNodeIds.has(node.id) || (showIsolated && degree === 0)) {
-        structuralNodeIds.add(node.id);
-      }
+      structuralNodeIds.add(node.id);
     }
   }
 
@@ -1285,8 +1087,8 @@ function buildCytoscapeStructureElements(graphState: DerivedGraphState): Element
         id: edge.id,
         source: edge.sourceModId,
         target: edge.targetModId,
+        relationshipType: edge.relationshipType,
       },
-      classes: edge.relationshipType,
     });
   }
 
@@ -1327,31 +1129,76 @@ function applyGraphFocusState(
   });
 }
 
-function buildCytoscapeLayout(): LayoutOptions {
+function buildCytoscapeLayout(numIter: number): LayoutOptions {
   return {
     name: "cose",
     animate: false,
     fit: false,
+    randomize: true,
     padding: 42,
     componentSpacing: 180,
     nodeRepulsion: (node) => {
       const role = node.data("role") as GraphNodeRole;
-      if (role === "core") return 1200000;
-      if (role === "dependency") return 840000;
-      if (role === "addon") return 260000;
-      return 420000;
+      return role === "connected" ? 840000 : 420000;
     },
-    idealEdgeLength: (edge) => {
-      const sourceRole = edge.source().data("role") as GraphNodeRole;
-      if (edge.hasClass("addon_for")) return sourceRole === "addon" ? 105 : 135;
-      return 155;
-    },
-    edgeElasticity: (edge) => (edge.hasClass("addon_for") ? 70 : 110),
+    idealEdgeLength: 155,
+    edgeElasticity: 110,
     gravity: 0.32,
     nestingFactor: 0.75,
-    numIter: 1400,
+    numIter,
     initialTemp: 180,
     coolingFactor: 0.93,
     minTemp: 1,
   };
+}
+
+function runLowCrossingLayout(cy: Core) {
+  const attempts = cy.nodes().length > 250 || cy.edges().length > 500 ? 1 : 3;
+  let bestCrossings = Infinity;
+  let bestLength = Infinity;
+  let bestPositions = new Map<string, { x: number; y: number }>();
+
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    cy.layout(buildCytoscapeLayout(attempts === 1 ? 1400 : 500)).run();
+    const edges = cy.edges().map((edge) => ({
+      sourceId: edge.source().id(),
+      targetId: edge.target().id(),
+      source: edge.source().position(),
+      target: edge.target().position(),
+    }));
+    let crossings = 0;
+    let length = 0;
+
+    for (let i = 0; i < edges.length; i += 1) {
+      const first = edges[i];
+      length += Math.hypot(first.target.x - first.source.x, first.target.y - first.source.y);
+      for (let j = i + 1; j < edges.length; j += 1) {
+        const second = edges[j];
+        if (first.sourceId === second.sourceId || first.sourceId === second.targetId ||
+            first.targetId === second.sourceId || first.targetId === second.targetId) continue;
+        if (pointSide(first.source, first.target, second.source) * pointSide(first.source, first.target, second.target) < 0 &&
+            pointSide(second.source, second.target, first.source) * pointSide(second.source, second.target, first.target) < 0) {
+          crossings += 1;
+        }
+      }
+    }
+
+    if (crossings < bestCrossings || (crossings === bestCrossings && length < bestLength)) {
+      bestCrossings = crossings;
+      bestLength = length;
+      bestPositions = new Map(cy.nodes().map((node) => [node.id(), { ...node.position() }]));
+    }
+    if (bestCrossings === 0) break;
+  }
+
+  cy.batch(() => {
+    cy.nodes().forEach((node) => {
+      const position = bestPositions.get(node.id());
+      if (position) node.position(position);
+    });
+  });
+}
+
+function pointSide(a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }) {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 }

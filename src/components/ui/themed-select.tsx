@@ -17,6 +17,8 @@ interface ThemedSelectProps {
   placeholder?: string;
   mutedPlaceholder?: boolean;
   disabled?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   className?: string;
   appearance?: "default" | "heading";
   "aria-label"?: string;
@@ -31,6 +33,8 @@ export function ThemedSelect({
   placeholder = "Select an option",
   mutedPlaceholder = false,
   disabled = false,
+  open,
+  onOpenChange,
   className,
   appearance = "default",
   "aria-label": ariaLabel,
@@ -39,7 +43,7 @@ export function ThemedSelect({
   const label = selectedOption?.label ?? placeholder;
 
   return (
-    <DropdownMenu.Root modal={false}>
+    <DropdownMenu.Root modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger asChild>
         <button
           id={id}

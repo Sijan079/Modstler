@@ -1,5 +1,7 @@
-import { X } from "lucide-react";
+import { CircleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
+import { useConfigAutosave } from "@/store/config-autosave";
 
 interface FileTabsProps {
   activePath: string | null;
@@ -14,6 +16,7 @@ export function FileTabs({
   onSelect,
   onClose,
 }: FileTabsProps) {
+  const drafts = useConfigAutosave((state) => state.drafts);
   if (openTabs.length === 0) return null;
 
   return (
@@ -21,6 +24,7 @@ export function FileTabs({
       {openTabs.map((path) => {
         const name = path.split(/[\\/]/).pop() ?? path;
         const active = activePath === path;
+        const saveFailed = drafts[path]?.status === "error";
 
         return (
           <div
@@ -31,11 +35,12 @@ export function FileTabs({
           >
             <button
               type="button"
-              className="min-w-0 flex-1 truncate px-3 text-left text-xs"
+              className="flex min-w-0 flex-1 items-center gap-1.5 px-3 text-left text-xs"
               onClick={() => onSelect(path)}
               title={path}
             >
-              {name}
+              <span className="truncate">{name}</span>
+              {saveFailed && <Tooltip content={drafts[path].errorKind === "write" ? "Autosave failed" : "Could not open file"}><CircleAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--color-destructive)]" /></Tooltip>}
             </button>
             <Button
               type="button"

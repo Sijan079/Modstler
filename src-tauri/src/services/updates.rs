@@ -677,7 +677,7 @@ fn unknown_row(
         current_version,
         latest_version: None,
         latest_version_id: None,
-        source: "Modrinth".to_string(),
+        source: "Unknown".to_string(),
         project_id: None,
         project_url: None,
         release_date: None,
