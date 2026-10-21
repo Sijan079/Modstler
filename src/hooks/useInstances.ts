@@ -29,7 +29,7 @@ export function useDeleteInstance() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, deleteFiles }: { id: string; deleteFiles: boolean }) =>
-      api.instances.delete(id, deleteFiles),
+      api.instances.delete(id, deleteFiles, crypto.randomUUID()),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["instances"] }),
   });
 }

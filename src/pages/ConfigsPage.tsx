@@ -12,6 +12,7 @@ import { ConfigTree } from "@/components/configs/ConfigTree";
 import { FileTabs } from "@/components/configs/FileTabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useInstances } from "@/hooks/useInstances";
+import { useSessionPageState } from "@/hooks/useSessionPageState";
 import { api } from "@/lib/api";
 import { getResolvedConfigPath } from "@/lib/instance-paths";
 import type { ConfigTreeNode } from "@/lib/types";
@@ -21,7 +22,7 @@ import { useConfigAutosave } from "@/store/config-autosave";
 import { startConfigScanJob, useConfigScanJob } from "@/store/config-scan-job";
 
 export default function ConfigsPage() {
-  const [configSearch, setConfigSearch] = useState("");
+  const [configSearch, setConfigSearch] = useSessionPageState("configs.search", "");
   const [isScanningConfigs, setIsScanningConfigs] = useState(true);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [selectedUnused, setSelectedUnused] = useState<string[]>([]);

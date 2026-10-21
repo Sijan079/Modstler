@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-export function Tooltip({ content, children, align = "center" }: { content: string; children: ReactNode; align?: "center" | "end" }) {
+export function Tooltip({ content, children, align = "center", className = "" }: { content: string; children: ReactNode; align?: "center" | "end"; className?: string }) {
   const triggerRef = useRef<HTMLSpanElement>(null);
   const tooltipRef = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -32,7 +32,7 @@ export function Tooltip({ content, children, align = "center" }: { content: stri
   return (
     <span
       ref={triggerRef}
-      className="inline-flex"
+      className={`inline-flex ${className}`}
       onMouseEnter={() => setVisible(true)}
       onMouseLeave={() => setVisible(false)}
       onFocusCapture={() => setVisible(true)}

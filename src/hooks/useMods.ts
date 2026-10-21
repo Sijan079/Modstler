@@ -27,16 +27,9 @@ export function useScanMods() {
       qc.invalidateQueries({ queryKey: ["mods", instanceId] });
       qc.invalidateQueries({ queryKey: ["instance-relationship-graph", instanceId] });
       qc.invalidateQueries({ queryKey: ["mod-info-relationships", instanceId] });
+      qc.invalidateQueries({ queryKey: ["pack-health", instanceId] });
       qc.invalidateQueries({ queryKey: ["instances"] });
     },
-  });
-}
-
-export function useLatestModIntegrityAudit(instanceId: string | null) {
-  return useQuery({
-    queryKey: ["mod-integrity-audit", instanceId],
-    queryFn: () => (instanceId ? api.mods.latestIntegrityAudit(instanceId) : null),
-    enabled: !!instanceId,
   });
 }
 
@@ -54,6 +47,7 @@ export function useToggleMod() {
     }) => api.mods.toggle(instanceId, modId, enabled),
     onSuccess: (_, { instanceId }) => {
       qc.invalidateQueries({ queryKey: ["mods", instanceId] });
+      qc.invalidateQueries({ queryKey: ["pack-health", instanceId] });
     },
   });
 }

@@ -32,8 +32,9 @@ function createJob({ failConfigs = false } = {}) {
     zustand: { create },
     "@/lib/api": { api },
     "@/lib/instance-paths": { getResolvedConfigPath: () => "config" },
-    "@/store/mod-audit-job": { startModAuditJob: () => true },
+    "@/store/pack-health-job": { startPackHealthJob: () => true },
     "@/store/mod-change-job-lock": { acquireModChangeJob, releaseModChangeJob, useModChangeJobLock: lock },
+    "@/store/worker-scheduler": { routeWorker: ({ start }) => start(), workerResources: () => [] },
   };
   runInNewContext(code, { exports, require: (id) => modules[id], crypto: { randomUUID: () => "test-job" } });
   return { ...exports, acquireModChangeJob, releaseModChangeJob, lock, get scans() { return scans; } };

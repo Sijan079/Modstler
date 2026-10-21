@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use zip::ZipArchive;
@@ -36,6 +36,7 @@ pub fn scan_pack_integrity(mods_dir: &Path) -> Result<Vec<PackArchiveIssue>> {
             issues.push(PackArchiveIssue {
                 file_path: path.to_string_lossy().to_string(),
                 message: format!("Archive or entry cannot be read: {error}"),
+                kind: "unreadableArchive".to_string(),
             });
         }
     }
@@ -136,6 +137,23 @@ pub fn scan_pack_truth(
     }
 
     let mut by_mod_id: HashMap<String, Vec<String>> = HashMap::new();
+    let enabled_paths = mods
+        .iter()
+        .filter(|item| item.enabled)
+        .map(|item| item.file_path.as_str())
+        .collect::<HashSet<_>>();
+    let embedded_ids = mods
+        .iter()
+        .filter(|item| item.enabled)
+        .filter_map(|item| item.observed.as_ref())
+        .flat_map(|metadata| {
+            metadata
+                .dependencies
+                .iter()
+                .filter(|dependency| dependency.kind == "embedded")
+        })
+        .map(|dependency| dependency.mod_id.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
     for mod_file in &mods {
         if let Some(metadata) = &mod_file.observed {
             for mod_id in metadata
@@ -171,6 +189,18 @@ pub fn scan_pack_truth(
                 (None, RelationshipResolution::External)
             } else {
                 match candidates.map(Vec::as_slice).unwrap_or_default() {
+                    [target] if enabled_paths.contains(target.as_str()) => {
+                        (Some(target.clone()), RelationshipResolution::Installed)
+                    }
+                    paths
+                        if dependency.kind == "required"
+                            && !paths
+                                .iter()
+                                .any(|path| enabled_paths.contains(path.as_str()))
+                            && embedded_ids.contains(&dependency.mod_id.to_ascii_lowercase()) =>
+                    {
+                        (None, RelationshipResolution::Embedded)
+                    }
                     [target] => (Some(target.clone()), RelationshipResolution::Installed),
                     [] => (None, RelationshipResolution::Missing),
                     _ => (None, RelationshipResolution::Ambiguous),
@@ -251,6 +281,42 @@ mod tests {
     }
 
     #[test]
+    fn required_dependency_is_satisfied_by_a_bundled_neoforge_mod() {
+        let root = std::env::temp_dir().join(format!("modly-embedded-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("lithostitched.jar");
+        let mut nested = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        nested
+            .start_file("META-INF/neoforge.mods.toml", SimpleFileOptions::default())
+            .unwrap();
+        nested
+            .write_all(b"[[mods]]\nmodId = \"apollib\"\nversion = \"1.2.0\"\n")
+            .unwrap();
+        let nested_bytes = nested.finish().unwrap().into_inner();
+        let mut outer = ZipWriter::new(File::create(&path).unwrap());
+        outer
+            .start_file("META-INF/neoforge.mods.toml", SimpleFileOptions::default())
+            .unwrap();
+        outer
+            .write_all(b"[[mods]]\nmodId = \"lithostitched\"\nversion = \"1.8.1\"\n[[dependencies.lithostitched]]\nmodId = \"apollib\"\ntype = \"required\"\nversionRange = \"[1.2.0,)\"\n")
+            .unwrap();
+        outer
+            .start_file("META-INF/jarjar/apollib.jar", SimpleFileOptions::default())
+            .unwrap();
+        outer.write_all(&nested_bytes).unwrap();
+        outer.finish().unwrap();
+
+        let truth = scan_pack_truth("fixture-pack", &root, &[], LoaderKind::NeoForge).unwrap();
+        let required = truth
+            .relationships
+            .iter()
+            .find(|edge| edge.kind == "required" && edge.target_mod_id == "apollib")
+            .unwrap();
+        assert_eq!(required.resolution, RelationshipResolution::Embedded);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn integrity_scan_detects_corrupt_entries_without_flagging_readable_jars() {
         let root = std::env::temp_dir().join(format!("modly-health-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
@@ -288,11 +354,26 @@ mod tests {
         let fabric = mods_dir.join("a-fabric.jar");
         let forge = mods_dir.join("b-forge.jar");
         let neo = mods_dir.join("c-neoforge.jar");
-        fixture_jar(
-            &fabric,
-            "fabric.mod.json",
-            include_str!("../../tests/fixtures/phase1/fabric.mod.json"),
-        );
+        let mut nested = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        nested
+            .start_file("fabric.mod.json", SimpleFileOptions::default())
+            .unwrap();
+        nested
+            .write_all(br#"{"schemaVersion":1,"id":"embedded_example","version":"1.0"}"#)
+            .unwrap();
+        let nested_bytes = nested.finish().unwrap().into_inner();
+        let mut fabric_jar = ZipWriter::new(File::create(&fabric).unwrap());
+        fabric_jar
+            .start_file("fabric.mod.json", SimpleFileOptions::default())
+            .unwrap();
+        fabric_jar
+            .write_all(include_str!("../../tests/fixtures/phase1/fabric.mod.json").as_bytes())
+            .unwrap();
+        fabric_jar
+            .start_file("META-INF/jars/embedded.jar", SimpleFileOptions::default())
+            .unwrap();
+        fabric_jar.write_all(&nested_bytes).unwrap();
+        fabric_jar.finish().unwrap();
         fixture_jar(
             &forge,
             "META-INF/mods.toml",
@@ -433,7 +514,7 @@ mod tests {
         assert!(first
             .relationships
             .iter()
-            .any(|edge| edge.kind == "embedded"));
+            .any(|edge| edge.kind == "embedded" && edge.target_mod_id == "embedded_example"));
         assert!(first.relationships.iter().any(|edge| {
             edge.source_file_path == neo.to_string_lossy()
                 && edge.target_mod_id == "secondarylib"

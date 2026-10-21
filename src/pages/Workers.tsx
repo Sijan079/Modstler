@@ -1,12 +1,15 @@
-import { Archive, Copy, Network, RefreshCw, ScanSearch, ShieldCheck, Trash2, Wrench, FolderSearch } from "lucide-react";
+import { Activity, Archive, Copy, Eye, EyeOff, Network, Pause, Play, RefreshCw, ScanSearch, Square, Trash2, Wrench, FolderSearch } from "lucide-react";
 import { PageShell } from "@/components/layout/PageShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { Tooltip } from "@/components/ui/tooltip";
+
 import { useModDeletionJob } from "@/store/mod-deletion-job";
 import { useModUpdateJob } from "@/store/mod-update-job";
 import { useModScanJob } from "@/store/mod-scan-job";
-import { useModAuditJob } from "@/store/mod-audit-job";
+import { usePackHealthJob } from "@/store/pack-health-job";
+import { usePackWorkerJob } from "@/store/pack-worker-job";
 import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { useRelationshipRebuildJob } from "@/store/relationship-rebuild-job";
 import { useUpdateCheckJob } from "@/store/update-check-job";
@@ -14,12 +17,14 @@ import { useConfigScanJob } from "@/store/config-scan-job";
 import { useInstanceLoadJob } from "@/store/instance-load-job";
 import { useInstanceFileJob } from "@/store/instance-file-job";
 import { useExportZipJob } from "@/store/export-zip-job";
+import { cancelQueuedWorker, useWorkerSchedule } from "@/store/worker-scheduler";
 
 export function WorkersPage() {
   const update = useModUpdateJob();
   const deletion = useModDeletionJob();
   const scan = useModScanJob();
-  const audit = useModAuditJob();
+  const health = usePackHealthJob();
+  const packWorker = usePackWorkerJob();
   const single = useModChangeJobLock();
   const relationships = useRelationshipRebuildJob();
   const check = useUpdateCheckJob();
@@ -27,9 +32,36 @@ export function WorkersPage() {
   const instanceLoad = useInstanceLoadJob();
   const instanceFile = useInstanceFileJob();
   const exportZip = useExportZipJob();
+  const waiting = useWorkerSchedule((state) => state.waiting);
   const workers = [
+    packWorker.status === "running" ? {
+      name: packWorker.kind === "scan" ? "Scan Packs" : packWorker.kind === "copy" ? "Copy Packs" : packWorker.kind === "delete" ? "Remove Packs" : packWorker.kind === "enable" ? "Enable Packs" : "Disable Packs",
+      icon: packWorker.kind === "scan" ? ScanSearch : packWorker.kind === "copy" ? Copy : packWorker.kind === "delete" ? Trash2 : packWorker.kind === "enable" ? Eye : EyeOff,
+      currentMod: `${packWorker.instanceName}: ${packWorker.cancelRequested ? "Finishing current item" : packWorker.currentTask}`,
+      progress: `${packWorker.completed}/${packWorker.total}`,
+      percent: packWorker.completed / packWorker.total * 100,
+      cancelRequested: packWorker.cancelRequested,
+      cancel: packWorker.cancel,
+      pause: packWorker.pause,
+      resume: packWorker.resume,
+      pauseRequested: packWorker.pauseRequested,
+      paused: packWorker.paused,
+    } : null,
+    health.status === "running" ? {
+      name: "Pack Health",
+      icon: Activity,
+      currentMod: `${health.instanceName}: ${health.cancelRequested ? "Finishing current check" : health.currentTask}`,
+      progress: `${health.completed}/${health.total}`,
+      percent: health.completed / health.total * 100,
+      cancelRequested: health.cancelRequested,
+      cancel: health.currentTask === "Saving health check" ? null : health.cancel,
+      pause: health.currentTask === "Saving health check" ? undefined : health.pause,
+      resume: health.resume,
+      pauseRequested: health.pauseRequested,
+      paused: health.paused,
+    } : null,
     exportZip.status === "running" ? {
-      name: exportZip.kind === "mods" ? "Export Mods ZIP" : "Export ZIP",
+      name: exportZip.kind === "mods" ? "Export Mods ZIP" : exportZip.kind === "packs" ? "Export Packs ZIP" : "Export ZIP",
       icon: Archive,
       currentMod: `${exportZip.instanceName}: Creating ${exportZip.fileName}`,
       progress: null,
@@ -41,8 +73,8 @@ export function WorkersPage() {
       name: instanceFile.kind === "duplicate" ? "Duplicate instance" : "Delete instance",
       icon: instanceFile.kind === "duplicate" ? Copy : Trash2,
       currentMod: `${instanceFile.instanceName}: ${instanceFile.currentTask}`,
-      progress: null,
-      percent: 0,
+      progress: instanceFile.total ? `${instanceFile.processed}/${instanceFile.total}` : "Preparing",
+      percent: instanceFile.total ? instanceFile.processed / instanceFile.total * 100 : 0,
       cancelRequested: false,
       cancel: null,
     } : null,
@@ -72,6 +104,10 @@ export function WorkersPage() {
       percent: check.total ? check.processed / check.total * 100 : 0,
       cancelRequested: check.cancelRequested,
       cancel: check.phase === "checking" ? check.cancel : null,
+      pause: check.phase === "checking" ? check.pause : undefined,
+      resume: check.resume,
+      pauseRequested: check.pauseRequested,
+      paused: check.paused,
     } : null,
     update.status === "running" ? {
       name: "Mod updates",
@@ -81,6 +117,10 @@ export function WorkersPage() {
       percent: update.total ? update.processed / update.total * 100 : 0,
       cancelRequested: update.cancelRequested,
       cancel: update.cancel,
+      pause: update.pause,
+      resume: update.resume,
+      pauseRequested: update.pauseRequested,
+      paused: update.paused,
     } : null,
     deletion.status === "running" ? {
       name: "Mod removals",
@@ -90,24 +130,19 @@ export function WorkersPage() {
       percent: deletion.total ? deletion.completed / deletion.total * 100 : 0,
       cancelRequested: deletion.cancelRequested,
       cancel: deletion.cancel,
+      pause: deletion.pause,
+      resume: deletion.resume,
+      pauseRequested: deletion.pauseRequested,
+      paused: deletion.paused,
     } : null,
     scan.status === "running" ? {
       name: "Mod scan",
       icon: ScanSearch,
-      currentMod: scan.phase === "scanning" ? scan.currentMod : scan.phase === "links" ? "Finding mod links" : scan.phase === "snapshot" ? "Saving review snapshot" : "Running security audit",
+      currentMod: scan.phase === "scanning" ? scan.currentMod : scan.phase === "links" ? "Finding mod links" : "Saving review snapshot",
       progress: scan.total ? `${scan.processed}/${scan.total}` : null,
-      percent: scan.phase === "audit" ? 98 : scan.phase === "snapshot" ? 94 : scan.phase === "links" ? 84 : scan.total ? scan.processed / scan.total * 80 : 0,
+      percent: scan.phase === "snapshot" ? 94 : scan.phase === "links" ? 84 : scan.total ? scan.processed / scan.total * 80 : 0,
       cancelRequested: scan.cancelRequested,
-      cancel: scan.phase === "audit" ? null : scan.cancel,
-    } : null,
-    audit.status === "running" ? {
-      name: "Security audit",
-      icon: ShieldCheck,
-      currentMod: audit.currentMod || "Preparing audit",
-      progress: audit.total ? `${audit.processed}/${audit.total}` : null,
-      percent: audit.total ? audit.processed / audit.total * 100 : 0,
-      cancelRequested: audit.cancelRequested,
-      cancel: audit.cancel,
+      cancel: scan.cancel,
     } : null,
     relationships.status === "running" ? {
       name: "Relationship rebuild",
@@ -132,11 +167,12 @@ export function WorkersPage() {
   return (
     <div className="space-y-6">
       <PageShell title="Workers" />
-      {workers.length === 0 ? (
+      {workers.length === 0 && waiting.length === 0 ? (
         <div className="flex h-48 items-center justify-center rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-muted-foreground)]">No active workers</div>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-card)]">
-          <table className="w-full min-w-[46rem] text-sm">
+          <table className="w-full min-w-[68rem] table-fixed text-sm">
+            <colgroup><col className="w-44" /><col className="w-28" /><col /><col className="w-48" /><col className="w-28" /></colgroup>
             <thead>
               <tr className="border-b border-[var(--color-border)] bg-[var(--color-muted)] text-left">
                 <th scope="col" className="px-4 py-3 font-medium">Worker</th>
@@ -149,11 +185,23 @@ export function WorkersPage() {
             <tbody>
               {workers.map((worker) => (
                 <tr key={worker.name} className="border-b border-[var(--color-border)]/50 last:border-b-0">
-                  <td className="px-4 py-4 align-middle"><span className="flex items-center gap-2 font-medium"><worker.icon aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--color-primary)]" />{worker.name}</span></td>
-                  <td className="px-4 py-4 align-middle"><Badge>{worker.cancelRequested ? "Canceling" : "Running"}</Badge></td>
-                  <td className="max-w-xs px-4 py-4 align-middle"><p role="status" aria-live="polite" aria-atomic="true" className="break-words">{worker.currentMod}</p></td>
+                  <td className="h-20 px-4 py-4 align-middle"><span className="flex min-w-0 items-center gap-2 font-medium"><worker.icon aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--color-primary)]" /><span className="truncate">{worker.name}</span></span></td>
+                  <td className="px-4 py-4 align-middle"><Badge>{worker.cancelRequested ? "Stopping" : worker.paused ? "Paused" : worker.pauseRequested ? "Pausing" : "Running"}</Badge></td>
+                  <td className="px-4 py-4 align-middle"><Tooltip content={worker.currentMod} className="w-full min-w-0"><span role="status" aria-live="polite" aria-atomic="true" tabIndex={0} className="block min-w-0 w-full truncate">{worker.currentMod}</span></Tooltip></td>
                   <td className="px-4 py-4 align-middle">{worker.progress && <><span>{worker.progress}</span><Progress className="mt-2" value={worker.percent} aria-label={`${worker.name} progress`} /></>}</td>
-                  <td className="px-4 py-3 text-right align-middle">{worker.cancel && <Button variant="outline" size="sm" disabled={worker.cancelRequested} onClick={worker.cancel} aria-label={`Cancel ${worker.name.toLowerCase()}`} title={worker.name === "Mod scan" ? "Stops after the current scan step" : worker.name === "Update check" ? "Stops after the current mod lookup" : "Stops after the current file change"}>{worker.cancelRequested ? "Canceling" : "Cancel"}</Button>}</td>
+                  <td className="px-3 py-3 align-middle"><div className="flex items-center justify-end gap-1">
+                    <Tooltip content={worker.pause ? worker.pauseRequested ? "Resume after the current item" : "Pause after the current item" : "Pause is unavailable during this operation"}><span><Button variant="ghost" size="icon" className="h-10 w-10" disabled={!worker.pause || worker.cancelRequested} onClick={worker.pauseRequested ? worker.resume : worker.pause} aria-label={`${worker.pauseRequested ? "Resume" : "Pause"} ${worker.name.toLowerCase()}`}>{worker.pauseRequested ? <Play aria-hidden="true" className="h-4 w-4" /> : <Pause aria-hidden="true" className="h-4 w-4" />}</Button></span></Tooltip>
+                    <Tooltip content={worker.cancel ? "Stop after the current item" : "Stop is unavailable during this operation"}><span><Button variant="ghost" size="icon" className="h-10 w-10 hover:text-[var(--color-destructive)]" disabled={!worker.cancel || worker.cancelRequested} onClick={worker.cancel ?? undefined} aria-label={`Stop ${worker.name.toLowerCase()}`}><Square aria-hidden="true" className="h-4 w-4" /></Button></span></Tooltip>
+                  </div></td>
+                </tr>
+              ))}
+              {waiting.map((worker) => (
+                <tr key={worker.id} className="border-b border-[var(--color-border)]/50 last:border-b-0">
+                  <td className="h-20 px-4 py-4 align-middle font-medium"><Tooltip content={worker.label} className="w-full min-w-0"><span tabIndex={0} className="block w-full truncate">{worker.label}</span></Tooltip></td>
+                  <td className="px-4 py-4 align-middle"><Badge>Waiting</Badge></td>
+                  <td className="px-4 py-4 align-middle text-[var(--color-muted-foreground)]">Waiting for a worker slot</td>
+                  <td className="px-4 py-4 align-middle">—</td>
+                  <td className="px-3 py-3 align-middle"><div className="flex items-center justify-end"><Tooltip content="Cancel queued job"><Button variant="ghost" size="icon" className="h-10 w-10 hover:text-[var(--color-destructive)]" onClick={() => cancelQueuedWorker(worker.id)} aria-label={`Cancel ${worker.label}`}><Square aria-hidden="true" className="h-4 w-4" /></Button></Tooltip></div></td>
                 </tr>
               ))}
             </tbody>

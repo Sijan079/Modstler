@@ -16,6 +16,19 @@ test("baseline fixture has no findings or claim of safety", () => {
   assert.equal("safe" in result, false);
 });
 
+test("recorded missing JARs and unreadable disabled JARs appear in Pack Health", () => {
+  const snapshot = pack();
+  snapshot.mods[0].enabled = false;
+  const missing = "C:\\pack\\mods\\missing.jar";
+  const findings = analyzePackHealth(snapshot, instance, null, [
+    { filePath: missing, message: "File is missing from disk.", kind: "missingRecordedJar" },
+    { filePath: snapshot.mods[0].filePath, message: "Archive has no entries", kind: "unreadableArchive" },
+  ]).findings;
+  assert.equal(findings.find((finding) => finding.code === "missingRecordedJar")?.severity, "error");
+  assert.equal(findings.find((finding) => finding.code === "corruptArchive")?.severity, "error");
+  assert.ok(findings.some((finding) => finding.title === "Missing JAR: missing.jar"));
+});
+
 test("missing and disabled required dependencies, while optional and external dependencies do not trigger", () => {
   const p = pack();
   p.relationships.push(edge("mods/app.jar", "absent"), edge("mods/app.jar", "optional", "optional"), edge("mods/app.jar", "minecraft"));
@@ -37,8 +50,65 @@ test("dependency ranges detect mismatch and avoid unsupported-syntax guesses", (
   assert.equal(satisfiesVersion("2.1.0", "[2.0,3.0)"), true);
   assert.equal(satisfiesVersion("3.0.0", "[2.0,3.0)"), false);
   assert.equal(satisfiesVersion("2.1.0", ">=2.0 <3.0"), true);
-  assert.equal(satisfiesVersion("2.1.0-beta", ">=2.0"), null);
+  assert.equal(satisfiesVersion("2.1.0-beta", ">=2.0"), true);
   assert.equal(satisfiesVersion("?", "*"), true);
+});
+
+test("a newer numeric release satisfies a beta lower bound despite build metadata", () => {
+  assert.equal(satisfiesVersion("3.0.0+1.21.1", "[1.2.0-beta.5,)"), true);
+  assert.equal(satisfiesVersion("1.1.0+1.21.1", "[1.2.0-beta.5,)"), false);
+  assert.equal(satisfiesVersion("1.2.0+1.21.1", "[1.2.0-beta.5,)"), null);
+  const p = pack();
+  p.mods[1].observed.version = "3.0.0+1.21.1";
+  p.relationships[0].versionRange = "[1.2.0-beta.5,)";
+  assert.ok(!codes(p).includes("unknownDependencyVersion"));
+});
+
+test("repeated plus segments do not obscure a decisive numeric version", () => {
+  assert.equal(satisfiesVersion("0.7.6+1.21+neoforge", "[0.7.5,)"), true);
+  assert.equal(satisfiesVersion("0.7.4+1.21+neoforge", "[0.7.5,)"), false);
+  assert.equal(satisfiesVersion("0.7.6+1.21+neoforge", ">=0.7.5+1.21+neoforge"), true);
+  assert.equal(satisfiesVersion("0.7.5+1.21+neoforge", "[0.7.5,)"), null);
+  const p = pack();
+  p.mods[1].observed.version = "0.7.6+1.21+neoforge";
+  p.relationships[0].versionRange = "[0.7.5,)";
+  assert.ok(!codes(p).includes("unknownDependencyVersion"));
+  assert.ok(!codes(p).includes("dependencyVersion"));
+});
+
+test("known prerelease qualifiers compare within the same numeric version", () => {
+  assert.equal(satisfiesVersion("1.2.0-beta.4", "[1.2.0-beta.5,)"), false);
+  assert.equal(satisfiesVersion("1.2.0-rc.1", "[1.2.0-beta.5,)"), true);
+  assert.equal(satisfiesVersion("1.2.0", "[1.2.0-beta.5,)"), true);
+  assert.equal(satisfiesVersion("1.2.0-preview.1", "[1.2.0-beta.5,)"), null);
+  assert.equal(satisfiesVersion("1.2.0+build.2", "[1.2.0-beta.5,)"), null);
+  assert.equal(satisfiesVersion("1.2.0-preview.1", "[2.0,3.0)"), false);
+});
+
+test("matching textual version parts allow numeric dependency comparison", () => {
+  assert.equal(satisfiesVersion("1.21.1-NeoForge-5.1.9", "[1.21.1-NeoForge-5.1.4,)"), true);
+  assert.equal(satisfiesVersion("1.21.1-NeoForge-5.1.3", "[1.21.1-NeoForge-5.1.4,)"), false);
+  assert.equal(satisfiesVersion("1.21.1-neoforge-5.1.4", "[1.21.1-NeoForge-5.1.4,)"), true);
+  assert.equal(satisfiesVersion("2.0-custom10", "[2.0-custom9,)"), true);
+  assert.equal(satisfiesVersion("1.21.1-Fabric-5.1.9", "[1.21.1-NeoForge-5.1.4,)"), null);
+  const p = pack();
+  p.mods[1].observed.version = "1.21.1-NeoForge-5.1.9";
+  p.relationships[0].versionRange = "[1.21.1-NeoForge-5.1.4,)";
+  assert.ok(!codes(p).includes("unknownDependencyVersion"));
+  assert.ok(!codes(p).includes("dependencyVersion"));
+});
+
+test("a Maven single-version range accepts only its exact version", () => {
+  assert.equal(satisfiesVersion("0.8.13+mc1.21.1", "[0.8.13+mc1.21.1]"), true);
+  assert.equal(satisfiesVersion("0.8.13+MC1.21.1", "[0.8.13+mc1.21.1]"), true);
+  assert.equal(satisfiesVersion("0.8.14+mc1.21.1", "[0.8.13+mc1.21.1]"), false);
+  assert.equal(satisfiesVersion("0.8.13+mc1.21.2", "[0.8.13+mc1.21.1]"), null);
+  assert.equal(satisfiesVersion("1.1", "(,1.0],[1.2,)"), false);
+  assert.equal(satisfiesVersion("1.2", "(,1.0],[1.2,)"), true);
+  const p = pack();
+  p.mods[1].observed.version = "0.8.13+mc1.21.1";
+  p.relationships[0].versionRange = "[0.8.13+mc1.21.1]";
+  assert.ok(!codes(p).includes("unknownDependencyVersion"));
 });
 
 test("Minecraft and loader mismatches require a known version and loader", () => {
@@ -86,13 +156,13 @@ test("declared conflicts apply only to installed versions within the range", () 
   assert.ok(!codes(p).includes("declaredConflict"));
 });
 
-test("orphan library is possible, not confirmed, and required dependents suppress it", () => {
+test("a mod is not called unused merely because its ID ends in core or library", () => {
   const p = pack();
   p.relationships = [];
-  const orphan = analyzePackHealth(p, instance, null).findings.find((finding) => finding.code === "possibleOrphan");
-  assert.equal(orphan?.certainty, "possible");
-  assert.ok(!codes(pack()).includes("possibleOrphan"));
-  p.relationships = [{ ...base.relationships[0], kind: "optional" }];
+  p.mods[1].observed.modId = "ferritecore";
+  p.mods[1].observed.name = "Ferrite Core";
+  assert.ok(!codes(p).includes("possibleOrphan"));
+  p.mods[1].observed.modId = "examplelibrary";
   assert.ok(!codes(p).includes("possibleOrphan"));
 });
 

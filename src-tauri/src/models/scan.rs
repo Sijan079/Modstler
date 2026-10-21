@@ -49,12 +49,3 @@ pub struct ScanContentSummary {
     pub datapack_count: u64,
     pub save_count: u64,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScanProgress {
-    pub phase: String,
-    pub current: u64,
-    pub total: u64,
-    pub message: String,
-}

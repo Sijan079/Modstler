@@ -2,8 +2,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
 import { api } from "@/lib/api";
 import type { ExportInstanceZipInput, ExportModsZipInput, Instance } from "@/lib/types";
+import { routeWorker, workerResources } from "@/store/worker-scheduler";
 
-type ExportKind = "instance" | "mods";
+type ExportKind = "instance" | "mods" | "packs";
 type JobStatus = "idle" | "running" | "success" | "error";
 
 interface ExportZipJobState {
@@ -30,7 +31,7 @@ export const useExportZipJob = create<ExportZipJobState>((set, get) => ({
   toggleMinimized: () => set((job) => ({ minimized: !job.minimized })),
 }));
 
-function startExportZipJob(kind: ExportKind, instance: Instance, outputPath: string, exportZip: () => Promise<void>, queryClient: QueryClient): boolean {
+function runExportZipJob(kind: ExportKind, instance: Instance, outputPath: string, exportZip: () => Promise<void>, queryClient: QueryClient): boolean {
   if (useExportZipJob.getState().status === "running") return false;
   useExportZipJob.setState({ kind, status: "running", visible: true, minimized: false, instanceName: instance.name, fileName: outputPath.split(/[\\/]/).pop() ?? outputPath, error: null });
 
@@ -46,10 +47,18 @@ function startExportZipJob(kind: ExportKind, instance: Instance, outputPath: str
   return true;
 }
 
+function startExportZipJob(kind: ExportKind, instance: Instance, outputPath: string, exportZip: () => Promise<void>, queryClient: QueryClient): boolean {
+  return routeWorker({ key: `export:${instance.id}:${kind}:${outputPath}`, label: `Export ZIP · ${instance.name}`, resources: [...workerResources("export", instance.id), `output:${outputPath.toLowerCase()}`], store: useExportZipJob, start: () => runExportZipJob(kind, instance, outputPath, exportZip, queryClient) });
+}
+
 export function startInstanceExportZipJob(instance: Instance, input: ExportInstanceZipInput, queryClient: QueryClient): boolean {
   return startExportZipJob("instance", instance, input.outputPath, () => api.instances.exportZip(input), queryClient);
 }
 
 export function startModsExportZipJob(instance: Instance, input: ExportModsZipInput, queryClient: QueryClient): boolean {
   return startExportZipJob("mods", instance, input.outputPath, () => api.instances.exportModsZip(input), queryClient);
+}
+
+export function startPacksExportZipJob(instance: Instance, input: ExportInstanceZipInput, queryClient: QueryClient): boolean {
+  return startExportZipJob("packs", instance, input.outputPath, () => api.instances.exportZip(input), queryClient);
 }

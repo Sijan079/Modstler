@@ -16,10 +16,25 @@ use crate::services::change_plan::{
 use crate::services::updates::{download_bytes, prefetch_update_file};
 use crate::state::with_state;
 
-static BULK_REMOVALS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+struct BulkRemovalControl {
+    cancelled: AtomicBool,
+    paused: AtomicBool,
+}
 
-fn bulk_removals() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+static BULK_REMOVALS: OnceLock<Mutex<HashMap<String, Arc<BulkRemovalControl>>>> = OnceLock::new();
+
+fn bulk_removals() -> &'static Mutex<HashMap<String, Arc<BulkRemovalControl>>> {
     BULK_REMOVALS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn wait_for_bulk_removal(control: &BulkRemovalControl, on_pause: impl FnOnce()) -> bool {
+    if control.paused.load(Ordering::Relaxed) && !control.cancelled.load(Ordering::Relaxed) {
+        on_pause();
+    }
+    while control.paused.load(Ordering::Relaxed) && !control.cancelled.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    control.cancelled.load(Ordering::Relaxed)
 }
 
 #[command]
@@ -48,7 +63,7 @@ pub async fn apply_bulk_mod_removals(
             .map_err(|_| "Bulk removal unavailable")?;
         active
             .entry(batch_id.clone())
-            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .or_insert_with(|| Arc::new(BulkRemovalControl { cancelled: AtomicBool::new(false), paused: AtomicBool::new(false) }))
             .clone()
     };
     let id = batch_id.clone();
@@ -66,7 +81,9 @@ pub async fn apply_bulk_mod_removals(
                         }),
                     );
                 },
-                || flag.load(Ordering::Relaxed),
+                || wait_for_bulk_removal(&flag, || {
+                    let _ = app.emit("modly:bulk-remove-paused", serde_json::json!({ "batchId": id }));
+                }),
             )
             .map_err(|error| error.to_string())
         })
@@ -82,12 +99,32 @@ pub async fn apply_bulk_mod_removals(
 
 #[command]
 pub fn cancel_bulk_mod_removals(batch_id: String) -> Result<(), String> {
-    bulk_removals()
+    let control = bulk_removals()
         .lock()
         .map_err(|_| "Bulk removal unavailable")?
         .entry(batch_id)
-        .or_insert_with(|| Arc::new(AtomicBool::new(true)))
-        .store(true, Ordering::Relaxed);
+        .or_insert_with(|| Arc::new(BulkRemovalControl { cancelled: AtomicBool::new(true), paused: AtomicBool::new(false) }))
+        .clone();
+    control.cancelled.store(true, Ordering::Relaxed);
+    control.paused.store(false, Ordering::Relaxed);
+    Ok(())
+}
+
+#[command]
+pub fn pause_bulk_mod_removals(batch_id: String) -> Result<(), String> {
+    let control = bulk_removals().lock().map_err(|_| "Bulk removal unavailable")?
+        .entry(batch_id)
+        .or_insert_with(|| Arc::new(BulkRemovalControl { cancelled: AtomicBool::new(false), paused: AtomicBool::new(true) }))
+        .clone();
+    control.paused.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[command]
+pub fn resume_bulk_mod_removals(batch_id: String) -> Result<(), String> {
+    let control = bulk_removals().lock().map_err(|_| "Bulk removal unavailable")?
+        .get(&batch_id).cloned().ok_or_else(|| "Bulk removal not running".to_string())?;
+    control.paused.store(false, Ordering::Relaxed);
     Ok(())
 }
 
@@ -194,4 +231,37 @@ pub async fn restore_mod_change(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod worker_control_tests {
+    use super::{bulk_removals, cancel_bulk_mod_removals, pause_bulk_mod_removals, resume_bulk_mod_removals, wait_for_bulk_removal, BulkRemovalControl};
+    use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+
+    #[test]
+    fn bulk_removal_waits_for_resume_and_stop_releases_a_pause() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let control = Arc::new(BulkRemovalControl { cancelled: AtomicBool::new(false), paused: AtomicBool::new(false) });
+        bulk_removals().lock().unwrap().insert(id.clone(), control.clone());
+        pause_bulk_mod_removals(id.clone()).unwrap();
+        let entered = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let control = control.clone();
+            let entered = entered.clone();
+            std::thread::spawn(move || wait_for_bulk_removal(&control, || entered.store(true, Ordering::Relaxed)))
+        };
+        while !entered.load(Ordering::Relaxed) { std::thread::yield_now(); }
+        assert!(!worker.is_finished());
+        resume_bulk_mod_removals(id.clone()).unwrap();
+        assert!(!worker.join().unwrap());
+
+        pause_bulk_mod_removals(id.clone()).unwrap();
+        let worker = {
+            let control = control.clone();
+            std::thread::spawn(move || wait_for_bulk_removal(&control, || {}))
+        };
+        cancel_bulk_mod_removals(id.clone()).unwrap();
+        assert!(worker.join().unwrap());
+        bulk_removals().lock().unwrap().remove(&id);
+    }
 }

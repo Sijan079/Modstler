@@ -13,10 +13,19 @@ dist-ssr
 *.local
 src-tauri/target*
 .modly-dev-app-data/
+brag-output*/
+
+# Local agent setup
+AGENTS.md
+.agents/
+.codex/
+features.md
+docs/architecture/
+docs/schema.sql
+docs/VERSIONING.md
 
 # Editor directories and files
-.vscode/*
-!.vscode/extensions.json
+.vscode/
 .idea
 .DS_Store
 *.suo

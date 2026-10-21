@@ -15,8 +15,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  ShieldCheck,
-  ShieldX,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -36,8 +34,8 @@ import { BulkModEditDialog } from "@/components/mods/BulkModEditDialog";
 import { ModFilters } from "@/components/mods/ModFilters";
 import { CategoryManager } from "@/components/mods/CategoryManager";
 import { useInstances } from "@/hooks/useInstances";
+import { useSessionPageState } from "@/hooks/useSessionPageState";
 import {
-  useLatestModIntegrityAudit,
   useMods,
   useSetModsToBeDeleted,
   useToggleMod,
@@ -49,7 +47,6 @@ import { useAppStore, filterMods, type ModListFilters } from "@/store/app";
 import { api } from "@/lib/api";
 import { useModDeletionJob } from "@/store/mod-deletion-job";
 import { startModScanJob, useModScanJob } from "@/store/mod-scan-job";
-import { startModAuditJob, useModAuditJob } from "@/store/mod-audit-job";
 import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { buildExportDefaultPath } from "@/lib/export-paths";
 import { startModsExportZipJob, useExportZipJob } from "@/store/export-zip-job";
@@ -105,15 +102,14 @@ function ModsWorkspace({
   const { data: mods = [], isLoading } = useMods(instanceId);
   const { data: categories = [] } = useCategories(instanceId);
   const scanRunning = useModScanJob((job) => job.status === "running");
-  const auditRunning = useModAuditJob((job) => job.status === "running");
   const activeModChangeJob = useModChangeJobLock((job) => job.activeJob);
-  const { data: latestIntegrityAudit = null } = useLatestModIntegrityAudit(instanceId);
   const toggleMutation = useToggleMod();
   const bulkToggleMutation = useMutation({
     mutationFn: ({ instanceId, modIds, enabled }: { instanceId: string; modIds: string[]; enabled: boolean }) =>
       Promise.allSettled(modIds.map((modId) => api.mods.toggle(instanceId, modId, enabled))),
     onSuccess: (_, { instanceId }) => {
       void queryClient.invalidateQueries({ queryKey: ["mods", instanceId] });
+      void queryClient.invalidateQueries({ queryKey: ["pack-health", instanceId] });
     },
   });
   const deletionMarkMutation = useSetModsToBeDeleted();
@@ -122,8 +118,8 @@ function ModsWorkspace({
   const bulkUpdateMetaMutation = useBulkUpdateModMetadata();
   const exportRunning = useExportZipJob((job) => job.status === "running");
 
-  const [modSearch, setModSearch] = useState("");
-  const [filters, setFilters] = useState<ModListFilters>(defaultFilters);
+  const [modSearch, setModSearch] = useSessionPageState("mods.search", "");
+  const [filters, setFilters] = useSessionPageState<ModListFilters>("mods.filters", defaultFilters);
   const [page, setPage] = useState(1);
   const [dragOver, setDragOver] = useState(false);
   const [editingMod, setEditingMod] = useState<ModFile | null>(null);
@@ -286,12 +282,6 @@ function ModsWorkspace({
     alert(`Exported ${exportedMods.length} mods to:\n${exportPath}\n\nA matching CSS file was created beside it.`);
   };
 
-  const handleIntegrityAudit = () => {
-    if (!instanceId) return;
-    setToolsOpen(false);
-    startModAuditJob(instanceId, queryClient);
-  };
-
   const handleScan = () => {
     if (!instanceId) return;
     setToolsOpen(false);
@@ -386,13 +376,6 @@ function ModsWorkspace({
               placeholder="Select instance"
               options={instances.map((instance) => ({ value: instance.id, label: instance.name }))}
             />
-            {latestIntegrityAudit && (
-              <Tooltip content={`${latestIntegrityAudit.status === "clean" ? "Healthy" : "Not healthy"} · ${formatAuditDate(latestIntegrityAudit.auditedAt)}`}>
-                <span tabIndex={0} aria-label={`Security audit: ${latestIntegrityAudit.status === "clean" ? "Healthy" : "Not healthy"}, ${formatAuditDate(latestIntegrityAudit.auditedAt)}`} className={`inline-flex items-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] ${latestIntegrityAudit.status === "clean" ? "text-emerald-400" : "text-red-400"}`}>
-                  {latestIntegrityAudit.status === "clean" ? <ShieldCheck aria-hidden="true" className="h-5 w-5" /> : <ShieldX aria-hidden="true" className="h-5 w-5" />}
-                </span>
-              </Tooltip>
-            )}
           </span>
         }
         controls={
@@ -424,13 +407,6 @@ function ModsWorkspace({
                     disabled={!instanceId || !!activeModChangeJob}
                     spinning={scanRunning}
                     onClick={handleScan}
-                  />
-                  <ToolMenuItem
-                    icon={ShieldCheck}
-                    label={auditRunning ? "Auditing..." : "Security Audit"}
-                    disabled={!instanceId || !!activeModChangeJob || mods.length === 0}
-                    spinning={auditRunning}
-                    onClick={handleIntegrityAudit}
                   />
                   <ToolMenuItem
                     icon={FileDown}
@@ -672,10 +648,4 @@ function ToolMenuItem({
       {label}
     </button>
   );
-}
-
-function formatAuditDate(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, "0")}/${String(date.getDate()).padStart(2, "0")}`;
 }

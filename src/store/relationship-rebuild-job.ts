@@ -2,7 +2,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api } from "@/lib/api";
-import { acquireModChangeJob, releaseModChangeJob } from "@/store/mod-change-job-lock";
+import { acquireModChangeJob, releaseModChangeJob, useModChangeJobLock } from "@/store/mod-change-job-lock";
+import { routeWorker, workerResources } from "@/store/worker-scheduler";
 
 type RebuildStatus = "idle" | "running" | "success" | "error" | "cancelled";
 
@@ -48,7 +49,7 @@ export const useRelationshipRebuildJob = create<RebuildJobState>((set, get) => (
   toggleMinimized: () => set((job) => ({ minimized: !job.minimized })),
 }));
 
-export function startRelationshipRebuildJob(instanceId: string, instanceName: string, queryClient: QueryClient): boolean {
+function runRelationshipRebuildJob(instanceId: string, instanceName: string, queryClient: QueryClient): boolean {
   if (!acquireModChangeJob("relationships")) return false;
   const jobId = crypto.randomUUID();
   useRelationshipRebuildJob.setState({ status: "running", visible: true, instanceName, stage: "Reading mod JARs", jobId, processed: 0, total: 0, scanned: 0, skipped: 0, error: null, cancelRequested: false, minimized: false });
@@ -61,7 +62,10 @@ export function startRelationshipRebuildJob(instanceId: string, instanceName: st
       });
       if (useRelationshipRebuildJob.getState().cancelRequested) void api.mods.cancelScan(jobId);
       const { graph, scanned, skipped } = await api.mods.rescanRelationships(instanceId, jobId);
-      if (useRelationshipRebuildJob.getState().cancelRequested) return;
+      if (useRelationshipRebuildJob.getState().cancelRequested) {
+        useRelationshipRebuildJob.setState({ status: "cancelled", stage: "" });
+        return;
+      }
       queryClient.setQueryData(["instance-relationship-graph", instanceId], graph);
       useRelationshipRebuildJob.setState({ status: "success", stage: "", scanned, skipped });
       void api.files.appendLog("info", `Relationships scanned: ${instanceName} (${scanned} scanned, ${skipped} skipped)`, instanceName)
@@ -80,4 +84,15 @@ export function startRelationshipRebuildJob(instanceId: string, instanceName: st
     }
   })();
   return true;
+}
+
+export function startRelationshipRebuildJob(instanceId: string, instanceName: string, queryClient: QueryClient): boolean {
+  return routeWorker({
+    key: `relationships:${instanceId}`,
+    label: `Rebuild relationships · ${instanceName}`,
+    resources: workerResources("mod", instanceId),
+    canStart: () => !useModChangeJobLock.getState().activeJob,
+    store: useRelationshipRebuildJob,
+    start: () => runRelationshipRebuildJob(instanceId, instanceName, queryClient),
+  });
 }

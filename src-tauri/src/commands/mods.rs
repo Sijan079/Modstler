@@ -18,6 +18,7 @@ use crate::models::mod_metadata::{
     ModIntegrityReport, ModIntegrityStatus, ModRelationshipGraph, ModRelationshipsForMod, ModSide,
     ModSuggestion, UpdateModMetadataInput, UpdateModRelationshipInput, UpsertModSuggestionInput,
 };
+use crate::models::pack_truth::SavedPackHealthCheck;
 use crate::models::updates::UpdateMatchConfidence;
 use crate::services::change_plan::refresh_pack_truth_snapshot;
 use crate::services::hash_service::{hash_file, hash_file_sha512};
@@ -141,9 +142,29 @@ pub async fn get_pack_health_integrity(
             .get_instance(&instance_id)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Instance not found".to_string())?;
-        scan_pack_integrity(&Path::new(&instance.game_dir).join("mods"))
-            .map_err(|error| error.to_string())
+        let mut issues = scan_pack_integrity(&Path::new(&instance.game_dir).join("mods"))
+            .map_err(|error| error.to_string())?;
+        for saved in state.db.list_mods(&instance_id).map_err(|error| error.to_string())? {
+            if !Path::new(&saved.file_path).exists() {
+                issues.push(crate::models::pack_truth::PackArchiveIssue {
+                    file_path: saved.file_path,
+                    message: "File is missing from disk.".to_string(),
+                    kind: "missingRecordedJar".to_string(),
+                });
+            }
+        }
+        Ok(issues)
     })
+}
+
+#[command]
+pub async fn get_latest_pack_health_check(instance_id: String) -> Result<Option<SavedPackHealthCheck>, String> {
+    with_state(|state| state.db.get_pack_health_check(&instance_id).map_err(|error| error.to_string()))
+}
+
+#[command]
+pub async fn save_pack_health_check(instance_id: String, result: serde_json::Value) -> Result<SavedPackHealthCheck, String> {
+    with_state(|state| state.db.save_pack_health_check(&instance_id, &result).map_err(|error| error.to_string()))
 }
 
 #[command]

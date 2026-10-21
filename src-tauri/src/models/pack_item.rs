@@ -8,6 +8,7 @@ pub struct PackItem {
     pub pack_type: PackType,
     pub file_name: String,
     pub file_path: String,
+    pub installed_at: String,
     pub is_dir: bool,
     pub enabled: bool,
     pub metadata: Option<PackItemMetadata>,

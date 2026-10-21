@@ -22,6 +22,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useInstances } from "@/hooks/useInstances";
+import { useSessionPageState } from "@/hooks/useSessionPageState";
 import {
   useInstanceRelationshipGraph,
   useModrinthProjects,
@@ -272,8 +273,8 @@ export function RelationshipsPage() {
     if (mod) setActiveModId(mod.id);
     setSearchParams((params) => { params.delete("mod"); return params; }, { replace: true });
   }, [linkedPath, mods, setSearchParams]);
-  const [search, setSearch] = useState("");
-  const [showIsolated, setShowIsolated] = useState(false);
+  const [search, setSearch] = useSessionPageState("relationships.search", "");
+  const [showIsolated, setShowIsolated] = useSessionPageState("relationships.showIsolated", false);
 
   const searchedMod = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -905,6 +906,7 @@ function RelatedModPicker({
   ariaLabel: string;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
   const availableOptions = options.filter(
     (candidate) => !disabledIds.includes(candidate.id) || candidate.id === value
   );
@@ -926,7 +928,7 @@ function RelatedModPicker({
   };
 
   return (
-    <div id={id} className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
+    <div ref={pickerRef} id={id} className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
       <div className="min-h-0 overflow-hidden">
         <div inert={!expanded} aria-hidden={!expanded} className={`pb-1 pt-2 transition-[opacity,transform] duration-200 motion-reduce:transition-none ${expanded ? "translate-y-0 opacity-100" : "-translate-y-2 opacity-0"}`}>
           <ThemedSelect
@@ -937,6 +939,7 @@ function RelatedModPicker({
             mutedPlaceholder
             disabled={!expanded || availableOptions.length === 0}
             open={menuOpen}
+            portalContainer={menuOpen ? pickerRef.current?.closest<HTMLElement>("[role=dialog]") ?? undefined : undefined}
             onOpenChange={setMenuOpen}
             onValueChange={handleSelect}
             options={availableOptions.map((candidate) => ({ value: candidate.id, label: getModDisplayName(candidate) }))}

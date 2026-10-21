@@ -66,35 +66,6 @@ export interface ModFile {
 
 export type ModSuggestion = ModFile;
 
-export type ModIntegrityStatus =
-  | "ok"
-  | "missing"
-  | "unreadable"
-  | "invalidArchive"
-  | "emptyArchive"
-  | "corruptEntry";
-
-export interface ModIntegrityReport {
-  modId: string;
-  fileName: string;
-  filePath: string;
-  healthy: boolean;
-  status: ModIntegrityStatus;
-  message: string;
-}
-
-export type ModIntegrityAuditStatus = "clean" | "issuesFound";
-
-export interface ModIntegrityAudit {
-  instanceId: string;
-  auditedAt: string;
-  totalMods: number;
-  healthyMods: number;
-  corruptedMods: number;
-  status: ModIntegrityAuditStatus;
-  reports: ModIntegrityReport[];
-}
-
 export interface ExportModListInput {
   instanceName: string;
   appliedSearch: string;
@@ -244,6 +215,7 @@ export interface DeclaredRelationship {
 export interface PackArchiveIssue {
   filePath: string;
   message: string;
+  kind?: "unreadableArchive" | "missingRecordedJar";
 }
 
 export interface PackTruth {
@@ -435,6 +407,7 @@ export interface PackItem {
   packType: PackType;
   fileName: string;
   filePath: string;
+  installedAt: string;
   isDir: boolean;
   enabled: boolean;
   metadata: PackItemMetadata | null;

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { PackHealthResult, SavedPackHealthCheck } from "./pack-health";
 import type {
   AppSettings,
   CreateInstanceInput,
@@ -18,7 +19,6 @@ import type {
   ChangeRestoreResult,
   PackArchiveIssue,
   ModTruthRelationships,
-  ModIntegrityAudit,
   ModMetadata,
   ModRelationshipGraph,
   ModRelationshipsForMod,
@@ -66,6 +66,8 @@ export const api = {
     apply: (planId: string) => invoke<ChangeApplyResult>("apply_mod_change", { planId }),
     applyBulkRemovals: (batchId: string, requests: ChangeRequest[], reviewedFingerprint: string) => invoke<[number, boolean]>("apply_bulk_mod_removals", { batchId, requests, reviewedFingerprint }),
     cancelBulkRemovals: (batchId: string) => invoke<void>("cancel_bulk_mod_removals", { batchId }),
+    pauseBulkRemovals: (batchId: string) => invoke<void>("pause_bulk_mod_removals", { batchId }),
+    resumeBulkRemovals: (batchId: string) => invoke<void>("resume_bulk_mod_removals", { batchId }),
     discard: (planId: string) => invoke<void>("discard_mod_change_plan", { planId }),
     prefetch: (url: string, expectedSha256: string | null, batchId: string, modName: string, position: number, attempt: number) =>
       invoke<string>("prefetch_mod_update", { url, expectedSha256, batchId, modName, position, attempt }),
@@ -106,10 +108,10 @@ export const api = {
       invoke<Instance>("create_instance", { input }),
     update: (input: UpdateInstanceInput) =>
       invoke<Instance>("update_instance", { input }),
-    delete: (id: string, deleteFiles: boolean) =>
-      invoke<void>("delete_instance", { id, deleteFiles }),
-    duplicate: (id: string, newName: string, newGameDir: string) =>
-      invoke<Instance>("duplicate_instance", { id, newName, newGameDir }),
+    delete: (id: string, deleteFiles: boolean, jobId: string) =>
+      invoke<void>("delete_instance", { id, deleteFiles, jobId }),
+    duplicate: (id: string, newName: string, newGameDir: string, jobId: string) =>
+      invoke<Instance>("duplicate_instance", { id, newName, newGameDir, jobId }),
     exportZip: (input: ExportInstanceZipInput) =>
       invoke<void>("export_instance_zip", { input }),
     exportModsZip: (input: ExportModsZipInput) =>
@@ -131,13 +133,12 @@ export const api = {
       invoke<PackTruth>("get_pack_truth", { instanceId }),
     healthIntegrity: (instanceId: string) =>
       invoke<PackArchiveIssue[]>("get_pack_health_integrity", { instanceId }),
+    healthLatest: (instanceId: string) =>
+      invoke<SavedPackHealthCheck | null>("get_latest_pack_health_check", { instanceId }),
+    healthSave: (instanceId: string, result: PackHealthResult) =>
+      invoke<SavedPackHealthCheck>("save_pack_health_check", { instanceId, result }),
     truthRelationships: (instanceId: string, filePath: string) =>
       invoke<ModTruthRelationships>("get_mod_truth_relationships", { instanceId, filePath }),
-    checkIntegrity: (instanceId: string, jobId?: string) =>
-      invoke<ModIntegrityAudit>("check_mod_integrity", { instanceId, jobId }),
-    cancelIntegrityAudit: (jobId: string) => invoke<void>("cancel_mod_integrity_audit", { jobId }),
-    latestIntegrityAudit: (instanceId: string) =>
-      invoke<ModIntegrityAudit | null>("get_latest_mod_integrity_audit", { instanceId }),
     parse: (filePath: string) =>
       invoke<ModMetadata>("parse_mod_metadata", { filePath }),
     toggle: (instanceId: string, modId: string, enabled: boolean) =>
@@ -178,6 +179,14 @@ export const api = {
       invoke<void>("delete_category", { input }),
   },
   packs: {
+    copy: (instanceId: string, packType: PackType, filePath: string, destinationInstanceId: string) =>
+      invoke<void>("copy_pack_item", { instanceId, packType, filePath, destinationInstanceId }),
+    delete: (instanceId: string, packType: PackType, filePath: string) =>
+      invoke<void>("delete_pack_item", { instanceId, packType, filePath }),
+    setEnabled: (instanceId: string, packType: PackType, filePath: string, enabled: boolean) =>
+      invoke<void>("set_pack_item_enabled", { instanceId, packType, filePath, enabled }),
+    importFiles: (instanceId: string, packType: PackType, sourcePaths: string[]) =>
+      invoke<void>("import_pack_files", { instanceId, packType, sourcePaths }),
     list: (instanceId: string, packType: PackType) =>
       invoke<PackItem[]>("list_pack_items", { instanceId, packType }),
     scan: (instanceId: string, packType: PackType) =>

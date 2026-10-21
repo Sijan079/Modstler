@@ -14,8 +14,8 @@ function createJob(api) {
   const source = readFileSync(new URL("../src/store/instance-file-job.ts", import.meta.url), "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
-  const modules = { zustand: { create }, "@/lib/api": { api }, "@/store/app": { useAppStore: app } };
-  runInNewContext(code, { exports, require: (id) => modules[id] });
+  const modules = { zustand: { create }, "@tauri-apps/api/event": { listen: async () => () => {} }, "@/lib/api": { api }, "@/store/app": { useAppStore: app }, "@/store/worker-scheduler": { routeWorker: ({ store, start }) => store.getState().status === "running" ? false : start(), workerResources: () => [] } };
+  runInNewContext(code, { exports, require: (id) => modules[id], crypto: { randomUUID: () => "test-job" } });
   const invalidated = [];
   const queryClient = { invalidateQueries: async ({ queryKey }) => { invalidated.push(queryKey[0]); } };
   return { ...exports, app, queryClient, invalidated };
@@ -40,7 +40,7 @@ test("duplicate retries an occupied destination and refreshes instances", async 
 
   assert.equal(job.startDuplicateInstanceJob(instance, job.queryClient), true);
   await waitForCompletion(job.useInstanceFileJob);
-  assert.equal(job.useInstanceFileJob.getState().status, "success");
+  assert.equal(job.useInstanceFileJob.getState().status, "success", job.useInstanceFileJob.getState().error);
   assert.deepEqual(calls, [
     ["Test Pack (Copy)", "C:\\TestPack_copy"],
     ["Test Pack (Copy 2)", "C:\\TestPack_copy_2"],
@@ -54,6 +54,7 @@ test("delete clears selection only after the command succeeds", async () => {
   assert.equal(job.startDeleteInstanceJob(instance, true, job.queryClient), true);
   assert.equal(job.app.getState().selectedInstanceId, instance.id);
   assert.equal(job.startDeleteInstanceJob(instance, true, job.queryClient), false);
+  await new Promise((resolve) => setImmediate(resolve));
   finishDelete();
   await waitForCompletion(job.useInstanceFileJob);
   assert.equal(job.useInstanceFileJob.getState().status, "success");

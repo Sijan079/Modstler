@@ -23,39 +23,54 @@ export interface PackHealthResult {
   findings: HealthFinding[];
 }
 
+export interface SavedPackHealthCheck {
+  instanceId: string;
+  checkedAt: string;
+  result: PackHealthResult;
+}
+
 // A null result means the declared syntax or installed version is not understood.
 export function satisfiesVersion(version: string, range: string): boolean | null {
   if (range.trim() === "*") return true;
-  const value = numericVersion(version);
-  if (!value) return null;
-  const alternatives = range.split("||").map((part) => part.trim());
+  const alternatives = range.split(/\|\||,(?=\s*[[(])/).map((part) => part.trim());
   let unknown = false;
   for (const alternative of alternatives) {
     if (!alternative) { unknown = true; continue; }
     if (alternative === "*") return true;
+    const exact = alternative.match(/^\[\s*([^\[\](),]+?)\s*\]$/);
+    if (exact) {
+      const relation = compareVersion(version, exact[1]);
+      if (relation === 0) return true;
+      if (relation === null) unknown = true;
+      continue;
+    }
     const interval = alternative.match(/^([[(])\s*([^,]*)\s*,\s*([^,]*)\s*([)\]])$/);
     if (interval) {
-      const lower = interval[2] ? numericVersion(interval[2]) : null;
-      const upper = interval[3] ? numericVersion(interval[3]) : null;
-      if ((interval[2] && !lower) || (interval[3] && !upper)) { unknown = true; continue; }
-      if ((!lower || compare(value, lower) >= (interval[1] === "[" ? 0 : 1)) &&
-          (!upper || compare(value, upper) <= (interval[4] === "]" ? 0 : -1))) return true;
-      continue;
+      const lower = interval[2] ? compareVersion(version, interval[2]) : null;
+      const upper = interval[3] ? compareVersion(version, interval[3]) : null;
+      if ((lower !== null && lower < (interval[1] === "[" ? 0 : 1)) ||
+          (upper !== null && upper > (interval[4] === "]" ? 0 : -1))) continue;
+      if ((interval[2] && lower === null) || (interval[3] && upper === null)) { unknown = true; continue; }
+      return true;
     }
     const parts = alternative.split(/\s*,\s*|\s+/).filter(Boolean);
     let matched = true;
     for (const part of parts) {
-      const parsed = part.match(/^(>=|<=|>|<|=|\^|~)?(\d+(?:\.\d+)*)$/);
+      const parsed = part.match(/^(>=|<=|>|<|=|\^|~)?(\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)*)$/);
       if (!parsed) { unknown = true; matched = false; break; }
-      const target = numericVersion(parsed[2])!;
-      const relation = compare(value, target);
+      const relation = compareVersion(version, parsed[2]);
+      if (relation === null) { unknown = true; matched = false; break; }
       const op = parsed[1] ?? "=";
       if (op === "^" || op === "~") {
+        const target = numericVersion(parsed[2]);
+        if (!target) { unknown = true; matched = false; break; }
         const upper = [...target];
         const index = op === "~" ? Math.min(1, upper.length - 1) : (target.findIndex((n) => n !== 0) + target.length) % target.length;
         upper[index] += 1;
         upper.splice(index + 1);
-        if (relation < 0 || compare(value, upper) >= 0) matched = false;
+        const upperRelation = compareVersion(version, upper.join("."));
+        if (upperRelation === null) { unknown = true; matched = false; break; }
+        if (relation < 0 || upperRelation >= 0) matched = false;
       } else if (!(op === ">=" ? relation >= 0 : op === ">" ? relation > 0 : op === "<=" ? relation <= 0 : op === "<" ? relation < 0 : relation === 0)) matched = false;
     }
     if (matched) return true;
@@ -66,6 +81,41 @@ export function satisfiesVersion(version: string, range: string): boolean | null
 function numericVersion(value: string): number[] | null {
   if (!/^\d+(?:\.\d+)*$/.test(value.trim())) return null;
   return value.trim().split(".").map(Number);
+}
+
+function compareVersion(version: string, boundary: string): number | null {
+  // A different numeric core is decisive; equal cores need comparable suffixes.
+  const pattern = /^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?((?:\+[0-9A-Za-z.-]+)*)$/;
+  const current = version.match(pattern);
+  const required = boundary.match(pattern);
+  if (!current || !required) return null;
+  const core = compare(current[1].split(".").map(Number), required[1].split(".").map(Number));
+  if (core !== 0) return core;
+  if (version.toLowerCase() === boundary.toLowerCase() || (numericVersion(version) && numericVersion(boundary))) return 0;
+  if (current[3] || required[3]) return null;
+  const qualifier = (value: string | undefined) => {
+    if (!value) return { rank: 5, number: 0 };
+    const match = value.match(/^(alpha|beta|milestone|rc|cr|snapshot|ga|final|release|sp)(?:[.-]?(\d+))?$/i);
+    if (!match) return null;
+    const ranks: Record<string, number> = { alpha: 0, beta: 1, milestone: 2, rc: 3, cr: 3, snapshot: 4, ga: 5, final: 5, release: 5, sp: 6 };
+    return { rank: ranks[match[1].toLowerCase()], number: Number(match[2] ?? 0) };
+  };
+  const currentQualifier = qualifier(current[2]);
+  const requiredQualifier = qualifier(required[2]);
+  if (currentQualifier && requiredQualifier) return currentQualifier.rank - requiredQualifier.rank || currentQualifier.number - requiredQualifier.number;
+  if (!current[2] || !required[2]) return null;
+  const currentParts = current[2].match(/[A-Za-z]+|\d+|[.-]/g);
+  const requiredParts = required[2].match(/[A-Za-z]+|\d+|[.-]/g);
+  if (!currentParts || !requiredParts || currentParts.length !== requiredParts.length) return null;
+  for (let i = 0; i < currentParts.length; i++) {
+    const left = currentParts[i];
+    const right = requiredParts[i];
+    if (/^\d+$/.test(left) && /^\d+$/.test(right)) {
+      const difference = BigInt(left) - BigInt(right);
+      if (difference !== 0n) return difference > 0n ? 1 : -1;
+    } else if (left.toLowerCase() !== right.toLowerCase()) return null;
+  }
+  return 0;
 }
 
 function compare(a: number[], b: number[]): number {
@@ -85,6 +135,15 @@ export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "lo
   const name = (mod: ObservedMod) => mod.observed?.name || mod.fileName;
   const source = (mod: ObservedMod) => `${mod.fileName} / ${mod.manifestPath ?? "no supported manifest"}`;
   const relationships = truth.relationships.filter((edge) => byPath.has(edge.sourceFilePath));
+
+  for (const issue of archiveIssues.filter((item) => item.kind === "missingRecordedJar")) {
+    const fileName = issue.filePath.split(/[\\/]/).pop() || issue.filePath;
+    add("missingRecordedJar", "Integrity", "error", "confirmed", `Missing JAR: ${fileName}`, "A mod recorded in Modly is missing from disk.", [issue.filePath], "Restore the JAR or scan mods to reconcile the record.", [issue.filePath]);
+  }
+  for (const issue of archiveIssues.filter((item) => item.kind === "unreadableArchive" && !byPath.has(item.filePath))) {
+    const fileName = issue.filePath.split(/[\\/]/).pop() || issue.filePath;
+    add("corruptArchive", "Integrity", "error", "confirmed", `Unreadable archive: ${fileName}`, issue.message, [issue.filePath, issue.message], "Replace or remove the file, then rescan.", [issue.filePath]);
+  }
 
   for (const mod of active) {
     const archiveIssue = archiveIssues.find((issue) => issue.filePath === mod.filePath);
@@ -156,12 +215,6 @@ export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "lo
       if (result === true) add(sideScoped ? "possibleConflict" : "declaredConflict", "Compatibility", sideScoped ? "warning" : "error", sideScoped ? "possible" : "knownIncompatibility", `${name(mod)} conflicts with ${name(target)}`, "Both mods are enabled and the declared incompatibility applies.", [...evidence, `${target.fileName} version: ${actual ?? "unknown"}`], "Remove one mod or install versions that do not conflict.", [mod.filePath, target.filePath]);
       if (result === null) add("unknownConflictRange", "Compatibility", "info", "unknown", `Cannot check conflict with ${name(target)}`, "The declared conflict range or installed version cannot be compared reliably.", evidence, "Review the declared conflict manually.", [mod.filePath, target.filePath]);
     }
-  }
-
-  for (const mod of active) {
-    if (!mod.observed?.modId || !/(?:lib|library|api|core)$/i.test(mod.observed.modId)) continue;
-    const dependents = relationships.filter((edge) => edge.targetFilePath === mod.filePath && !["incompatible", "conflicting"].includes(edge.kind));
-    if (!dependents.length) add("possibleOrphan", "Orphans", "info", "possible", `${name(mod)} may be unused`, "Its ID suggests a library, but no enabled mod declares a dependency on it.", [source(mod), "No incoming dependency relationship in this scan"], "Review optional uses and configs before removing it.", [mod.filePath]);
   }
 
   for (const row of updates?.rows ?? []) {

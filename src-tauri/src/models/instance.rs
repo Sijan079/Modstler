@@ -63,16 +63,19 @@ impl Instance {
             PackType::ResourcePack => self
                 .resource_packs_path
                 .as_deref()
+                .filter(|path| !path.trim().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| Path::new(&self.game_dir).join("resourcepacks")),
             PackType::ShaderPack => self
                 .shader_packs_path
                 .as_deref()
+                .filter(|path| !path.trim().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| Path::new(&self.game_dir).join("shaderpacks")),
             PackType::Datapack => self
                 .data_packs_path
                 .as_deref()
+                .filter(|path| !path.trim().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| Path::new(&self.game_dir).join("datapacks")),
         }
@@ -185,7 +188,9 @@ mod tests {
 
     #[test]
     fn resolves_custom_datapack_and_config_paths() {
-        let instance = instance();
+        let mut instance = instance();
+        instance.resource_packs_path = Some("   ".to_string());
+        instance.shader_packs_path = Some("D:\\custom\\shaderpacks".to_string());
         assert_eq!(
             instance
                 .resolved_pack_path(PackType::Datapack)
@@ -201,6 +206,10 @@ mod tests {
                 .resolved_pack_path(PackType::ResourcePack)
                 .to_string_lossy(),
             "C:\\packs\\base\\resourcepacks"
+        );
+        assert_eq!(
+            instance.resolved_pack_path(PackType::ShaderPack).to_string_lossy(),
+            "D:\\custom\\shaderpacks"
         );
     }
 }

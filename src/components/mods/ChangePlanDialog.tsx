@@ -206,8 +206,8 @@ function SingleChangePlanDialog({ requests, instance, copyDestinationName, copyS
   };
   const apply = async () => {
     if (!plan) return;
-    if (!acquireModChangeJob("single", plan.candidate?.name ?? name(plan.oldFilePath ?? plan.newFilePath ?? "Mod"))) {
-      setError("Another mod change is in progress. Try again when it finishes.");
+    if (!acquireModChangeJob("single", plan.candidate?.name ?? name(plan.oldFilePath ?? plan.newFilePath ?? "Mod"), plan.instanceId)) {
+      setError("Another job is using this instance or the mod worker. Try again when it finishes.");
       return;
     }
     setBusy(true);
@@ -231,8 +231,8 @@ function SingleChangePlanDialog({ requests, instance, copyDestinationName, copyS
   };
   const restore = async () => {
     if (!instance || !lastBackup) return;
-    if (!acquireModChangeJob("single", "Restoring mod")) {
-      setError("Another mod change is in progress. Try again when it finishes.");
+    if (!acquireModChangeJob("single", "Restoring mod", instance.id)) {
+      setError("Another job is using this instance or the mod worker. Try again when it finishes.");
       return;
     }
     setBusy(true);

@@ -14,7 +14,7 @@ import {
   Package,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
+  Heart,
   Tags,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,12 +28,11 @@ import { PageShell } from "@/components/layout/PageShell";
 import { PackOverview } from "@/components/dashboard/PackOverview";
 import { useCategories } from "@/hooks/useCategories";
 import { useInstances } from "@/hooks/useInstances";
-import { useLatestModIntegrityAudit, useMods } from "@/hooks/useMods";
+import { useMods } from "@/hooks/useMods";
 import { usePacks } from "@/hooks/usePacks";
 import { useAppStore } from "@/store/app";
-import { startModAuditJob, useModAuditJob } from "@/store/mod-audit-job";
+import { startPackHealthJob, usePackHealthJob } from "@/store/pack-health-job";
 import { startInstanceExportZipJob, useExportZipJob } from "@/store/export-zip-job";
-import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { api } from "@/lib/api";
 import { buildExportDefaultPath } from "@/lib/export-paths";
 import { getResolvedConfigPath } from "@/lib/instance-paths";
@@ -44,7 +43,6 @@ import type {
   LogEntry,
   MinecraftScanResult,
   ModFile,
-  ModIntegrityAudit,
 } from "@/lib/types";
 
 export function DashboardPage() {
@@ -59,12 +57,15 @@ export function DashboardPage() {
   const instanceId = selectedInstance?.id ?? null;
   const { data: mods = [], isLoading: modsLoading } = useMods(instanceId);
   const { data: categories = [], isLoading: categoriesLoading } = useCategories(instanceId);
-  const { data: latestIntegrityAudit = null } = useLatestModIntegrityAudit(instanceId);
+  const { data: latestHealthCheck = null } = useQuery({
+    queryKey: ["pack-health-saved", instanceId],
+    queryFn: () => api.mods.healthLatest(instanceId!),
+    enabled: !!instanceId,
+  });
   const { data: resourcePacks = [], isLoading: resourcePacksLoading } = usePacks(instanceId, "resourcePack");
   const { data: shaderPacks = [], isLoading: shaderPacksLoading } = usePacks(instanceId, "shaderPack");
   const { data: datapacks = [], isLoading: datapacksLoading } = usePacks(instanceId, "datapack");
-  const auditRunning = useModAuditJob((job) => job.status === "running");
-  const activeModChangeJob = useModChangeJobLock((job) => job.activeJob);
+  const healthRunning = usePackHealthJob((job) => job.status === "running");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const resolvedConfigPath = selectedInstance
     ? getResolvedConfigPath(selectedInstance)
@@ -93,7 +94,7 @@ export function DashboardPage() {
   const scanAllMutation = useMutation({
     mutationFn: async (instance: Instance) => {
       const settings = await api.settings.get();
-      await Promise.allSettled([
+      const [modScan] = await Promise.allSettled([
         api.mods.scan(instance.id),
         api.packs.scan(instance.id, "resourcePack"),
         api.packs.scan(instance.id, "shaderPack"),
@@ -101,9 +102,7 @@ export function DashboardPage() {
         api.configs.scanTree(getResolvedConfigPath(instance)),
         api.scan.path(instance.gameDir),
       ]);
-      if (settings.autoAuditAfterScan) {
-        startModAuditJob(instance.id, queryClient);
-      }
+      if (settings.autoAuditAfterScan && modScan.status === "fulfilled") startPackHealthJob(instance, queryClient);
     },
     onSuccess: async (_, instance) => {
       await Promise.allSettled([
@@ -116,9 +115,6 @@ export function DashboardPage() {
         }),
         queryClient.invalidateQueries({
           queryKey: ["dashboard-config-tree", getResolvedConfigPath(instance)],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["mod-integrity-audit", instance.id],
         }),
         queryClient.invalidateQueries({ queryKey: ["logs"] }),
       ]);
@@ -159,10 +155,10 @@ export function DashboardPage() {
             disabledMods: planningStats.disabledMods,
             uncategorizedMods: planningStats.uncategorizedMods,
             duplicateFiles: planningStats.duplicateFiles,
-            integrityAudit: latestIntegrityAudit,
+            healthCheck: latestHealthCheck,
           })
         : [],
-    [latestIntegrityAudit, planningStats, scanSummary, selectedInstance]
+    [latestHealthCheck, planningStats, scanSummary, selectedInstance]
   );
 
   return (
@@ -234,15 +230,11 @@ export function DashboardPage() {
                   </Button>
                   <Button
                     variant="outline"
-                    onClick={() => startModAuditJob(selectedInstance.id, queryClient)}
-                    disabled={!!activeModChangeJob || mods.length === 0}
+                    onClick={() => startPackHealthJob(selectedInstance, queryClient)}
+                    disabled={healthRunning}
                   >
-                    <ShieldCheck
-                      className={`h-4 w-4 ${
-                        auditRunning ? "animate-spin" : ""
-                      }`}
-                    />
-                    Audit
+                    <Heart className={`h-4 w-4 ${healthRunning ? "animate-pulse" : ""}`} />
+                    Pack Health
                   </Button>
                   <Button
                     variant="outline"
@@ -541,7 +533,7 @@ function getAttentionItems({
   disabledMods,
   uncategorizedMods,
   duplicateFiles,
-  integrityAudit,
+  healthCheck,
 }: {
   instance: Instance;
   scanSummary: MinecraftScanResult | undefined;
@@ -550,28 +542,29 @@ function getAttentionItems({
   disabledMods: number;
   uncategorizedMods: number;
   duplicateFiles: number;
-  integrityAudit: ModIntegrityAudit | null;
+  healthCheck: Awaited<ReturnType<typeof api.mods.healthLatest>>;
 }) {
   const items: Array<{ tone: "good" | "warn"; title: string; detail: string }> = [];
   const detectedKinds = new Set(scanSummary?.detectedPaths.map((path) => path.kind) ?? []);
 
-  if (!integrityAudit) {
+  const healthErrors = healthCheck?.result.findings.filter((finding) => finding.severity === "error").length ?? 0;
+  if (!healthCheck) {
     items.push({
       tone: "warn",
-      title: "Security audit not run",
-      detail: "Run an audit.",
+      title: "Pack Health not checked",
+      detail: "Refresh Pack Health.",
     });
-  } else if (integrityAudit.corruptedMods > 0) {
+  } else if (healthErrors > 0) {
     items.push({
       tone: "warn",
-      title: `${integrityAudit.corruptedMods} corrupted mod${integrityAudit.corruptedMods === 1 ? "" : "s"} detected`,
-      detail: `Last audited ${formatDate(integrityAudit.auditedAt)}. Open Mods for the affected files.`,
+      title: `${healthErrors} Pack Health error${healthErrors === 1 ? "" : "s"}`,
+      detail: `Last checked ${formatDate(healthCheck.checkedAt)}. Open Pack Health for details.`,
     });
   } else {
     items.push({
       tone: "good",
-      title: "Security audit clean",
-      detail: `Last audited ${formatDate(integrityAudit.auditedAt)}.`,
+      title: "Pack Health has no errors",
+      detail: `Last checked ${formatDate(healthCheck.checkedAt)}.`,
     });
   }
 

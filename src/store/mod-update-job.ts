@@ -3,7 +3,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { changeFindings } from "@/lib/change-plan";
 import type { ChangePlan, ChangeRequest, Instance, UpdateRow } from "@/lib/types";
-import { acquireModChangeJob, releaseModChangeJob } from "@/store/mod-change-job-lock";
+import { acquireModChangeJob, releaseModChangeJob, useModChangeJobLock } from "@/store/mod-change-job-lock";
+import { routeWorker, workerResources } from "@/store/worker-scheduler";
+import { createWorkerPauseGate } from "@/store/worker-pause";
 
 type JobStatus = "idle" | "running" | "success" | "error" | "cancelled";
 type UpdateFailure = { name: string; reason: string };
@@ -19,11 +21,17 @@ interface UpdateJobState {
   updatedRows: UpdateRow[];
   failures: UpdateFailure[];
   cancelRequested: boolean;
+  pauseRequested: boolean;
+  paused: boolean;
   minimized: boolean;
   dismiss: () => void;
   cancel: () => void;
+  pause: () => void;
+  resume: () => void;
   toggleMinimized: () => void;
 }
+
+const pauseGate = createWorkerPauseGate();
 
 export const useModUpdateJob = create<UpdateJobState>((set, get) => ({
   status: "idle",
@@ -36,17 +44,21 @@ export const useModUpdateJob = create<UpdateJobState>((set, get) => ({
   updatedRows: [],
   failures: [],
   cancelRequested: false,
+  pauseRequested: false,
+  paused: false,
   minimized: false,
   dismiss: () => {
     if (get().status !== "running") set({ visible: false });
   },
   cancel: () => {
-    if (get().status === "running") set({ cancelRequested: true });
+    if (get().status === "running") { set({ cancelRequested: true, pauseRequested: false, paused: false }); pauseGate.resume(); }
   },
+  pause: () => { if (get().status === "running" && !get().cancelRequested) set({ pauseRequested: true }); },
+  resume: () => { set({ pauseRequested: false, paused: false }); pauseGate.resume(); },
   toggleMinimized: () => set((state) => ({ minimized: !state.minimized })),
 }));
 
-export function startModUpdateJob(
+function runModUpdateJob(
   requests: ChangeRequest[],
   rows: UpdateRow[],
   instance: Instance,
@@ -55,7 +67,7 @@ export function startModUpdateJob(
   const byId = new Map(rows.map((row) => [row.itemId, row]));
   if (!requests.length || requests.some((request) => !request.targetModId || !byId.get(request.targetModId)?.latestFile) || !acquireModChangeJob("update")) return false;
 
-  useModUpdateJob.setState({ status: "running", visible: true, instanceId: instance.id, total: requests.length, processed: 0, completed: 0, currentMod: byId.get(requests[0].targetModId!)!.fileName, updatedRows: [], failures: [], cancelRequested: false, minimized: false });
+  useModUpdateJob.setState({ status: "running", visible: true, instanceId: instance.id, total: requests.length, processed: 0, completed: 0, currentMod: byId.get(requests[0].targetModId!)!.fileName, updatedRows: [], failures: [], cancelRequested: false, pauseRequested: false, paused: false, minimized: false });
 
   void (async () => {
     let savedRows = rows;
@@ -83,6 +95,7 @@ export function startModUpdateJob(
     };
     try {
       for (const [index, request] of requests.entries()) {
+        await pauseGate.wait(() => useModUpdateJob.getState().pauseRequested, (paused) => useModUpdateJob.setState({ paused }));
         if (useModUpdateJob.getState().cancelRequested) break;
         prefetchAhead(index);
         const row = byId.get(request.targetModId!)!;
@@ -168,4 +181,17 @@ export function startModUpdateJob(
     }
   })();
   return true;
+}
+
+export function startModUpdateJob(requests: ChangeRequest[], rows: UpdateRow[], instance: Instance, queryClient: QueryClient): boolean {
+  const byId = new Map(rows.map((row) => [row.itemId, row]));
+  if (!requests.length || requests.some((request) => !request.targetModId || !byId.get(request.targetModId)?.latestFile)) return false;
+  return routeWorker({
+    key: `mod-update:${instance.id}:${requests.map((request) => request.targetModId).join(",")}`,
+    label: `Update mods · ${instance.name}`,
+    resources: workerResources("mod", instance.id),
+    canStart: () => !useModChangeJobLock.getState().activeJob,
+    store: useModUpdateJob,
+    start: () => runModUpdateJob(requests, rows, instance, queryClient),
+  });
 }

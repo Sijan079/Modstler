@@ -4,13 +4,13 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Tooltip } from "@/components/ui/tooltip";
 import type { PackItem, UpdatePackItemMetadataInput } from "@/lib/types";
 
 interface PackEditDialogProps {
@@ -72,15 +72,9 @@ export function PackEditDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+      <DialogContent aria-describedby={undefined} className="modly-modal-scrollbar max-h-[90vh] w-[calc(100vw-2rem)] max-w-lg min-w-0 overflow-x-hidden overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Edit pack info</DialogTitle>
-          <DialogDescription className="truncate">
-            {item.fileName}
-            {item.metadata?.customized && (
-              <span className="ml-2 text-amber-400">- customized</span>
-            )}
-          </DialogDescription>
+          <DialogTitle>Edit Pack Info</DialogTitle>
         </DialogHeader>
 
         <div className="grid gap-4 py-2">
@@ -104,23 +98,21 @@ export function PackEditDialog({
           </div>
           <div className="space-y-2">
             <Label htmlFor="pack-website">Website URL (optional)</Label>
-            <div className="flex gap-2">
+            <div className="relative min-w-0">
               <Input
                 id="pack-website"
+                className="pr-11"
                 value={websiteUrl}
                 onChange={(e) => setWebsiteUrl(e.target.value)}
                 placeholder="e.g. example.com"
               />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={openWebsite}
-                disabled={!websiteUrl.trim()}
-                title="Open in browser"
-              >
-                <ExternalLink className="h-4 w-4" />
-              </Button>
+              <div className="absolute inset-y-0 right-1 flex items-center">
+                <Tooltip content="Open website" align="end">
+                  <button type="button" className="flex h-8 w-8 items-center justify-center rounded text-white hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] disabled:pointer-events-none disabled:opacity-40" onClick={openWebsite} disabled={!websiteUrl.trim()} aria-label="Open website">
+                    <ExternalLink aria-hidden="true" className="h-4 w-4" />
+                  </button>
+                </Tooltip>
+              </div>
             </div>
           </div>
           <div className="space-y-2">

@@ -5,53 +5,31 @@
 </p>
 
 <p align="center">
-  A desktop modpack manager for understanding and maintaining Minecraft packs in the folders you already use.
+  <strong>Know what's in your Minecraft pack. Fix problems. Make changes with confidence.</strong>
 </p>
 
-Modly inventories pack files, explains relationships and health findings, helps investigate crashes, and previews changes before applying them. It works with existing Minecraft instances; it does not launch the game, manage accounts, or install Java runtimes. See the [product boundary](docs/PRODUCT.md).
+Modpacks grow messy fast. A folder full of JARs makes it hard to tell what depends on what, which files need updates, or what might break if you remove something. Modly gives you one place to understand and maintain the packs you already play.
 
-## Get Modly
+## Your pack, explained
 
-Download a Windows `.msi` from [GitHub Releases](../../releases) when one is available. Install it, then add or import an existing Minecraft instance and point Modly at its game directory.
+- **Wondering what a mod needs?** Scan your instance to see installed mods, their declared relationships, and missing or conflicting dependencies. Add relationships yourself when a mod does not declare them.
+- **Worried an update will break things?** Check for compatible updates, review the changes together, and follow progress while Modly works in the background.
+- **Trying to diagnose a crash?** Inspect pack health findings and analyze a crash report or log for leads tied to your installed mods. Copy a finding when you need to share it.
+- **Cleaning out an old pack?** Mark unwanted mods, preview what removal affects, and delete selections together. Manage resource packs, shader packs, and datapacks from the same app.
+- **Want a safe copy before experimenting?** Duplicate an instance with its contents, or export a ZIP with the parts you choose.
 
-Modly stores its settings, scans, and diagnostic history locally. Your mod JARs, configs, resource packs, shader packs, and datapacks stay in the instance folders you choose.
+Modly also lets you organize mods with colored categories, edit config files with automatic saving, copy content between instances, and keep an eye on scans and file changes in the Workers page. Background work continues as you move around the app.
 
-## Inspect → diagnose → change → verify
+## Get started
 
-1. **Inspect.** Select an instance on the dashboard. Scan its files, then open Pack Health for findings grouped by compatibility, dependencies, integrity, updates, or metadata. The Relationships graph and each mod's details show declared and manually mapped links.
-2. **Diagnose.** Open a finding to see its evidence and certainty. In Logs, choose a Minecraft crash report or log to identify installed mods worth investigating. Local crash analysis works offline and keeps unmapped stack frames visible. A separate, optional search checks relevant public GitHub issues for those candidates.
-3. **Change.** From a finding or crash lead, inspect the mod, check compatible updates, or preview removal impact. Add, replace, update, and removal plans show the expected file operation and dependency effects before you confirm. Supported changes keep a backup and rescan the pack after applying.
-4. **Verify.** Recheck Pack Health after a change. If you are investigating a crash, analyze the report again against the current pack. A saved crash result describes the pack as it was when analyzed.
+1. See [GitHub Releases](../../releases) for available Windows installers.
+2. Add or import an existing Minecraft instance and select its game folder.
+3. Scan the instance to inventory its mods and other pack files. Open Pack Health, Relationships, Updates, or Logs when you want to investigate something specific.
 
-Findings describe what Modly can observe; no finding means no detected issue, not proof that a pack will launch. Dependency checks cannot establish save or world safety. A crash candidate or similar community report is a lead, not a confirmed cause. Community labels never start an update: the update workspace requires a confirmed, compatible provider result and a reviewable change plan.
+Modly works with your existing instance folders. Your mods, worlds, configs, and packs stay in the locations you choose; Modly keeps its settings, scan results, and diagnostic history locally.
 
-## Improve a pack
+## What the results mean
 
-**Discover** runs Scout analysis on the selected instance and explains why an addition might fit. It checks available release evidence for the instance's Minecraft version and loader, and flags missing dependencies or declared conflicts where possible. Performance effects and other unsupported claims remain unknown. Save a recommendation to **Saved suggestions** for later review; saving does not install it. Provider searches require a network connection.
+Modly shows what it can find in files and available provider data. A clean health check cannot guarantee that Minecraft will launch, and a crash lead is a place to investigate rather than a confirmed cause. Review suggested changes before applying them, especially when they affect dependencies or worlds.
 
-Modly also supports instance import, duplication, and ZIP export; mod categories and metadata edits; config editing; compatible update checks; and resource pack, shader pack, and datapack management. You can set custom content and config paths per instance.
-
-## Development
-
-The desktop app uses Tauri, Rust, React, TypeScript, and SQLite. With the platform prerequisites for Tauri installed:
-
-```bash
-npm ci
-npm run tauri dev
-```
-
-Run the frontend build and automated checks with:
-
-```bash
-npm run build
-npm run test:health
-cargo test --manifest-path src-tauri/Cargo.toml --lib
-```
-
-For a distributable desktop build, follow the [versioning and release checklist](docs/VERSIONING.md) before running `npm run tauri build`.
-
-## Design and architecture
-
-- [Product boundary](docs/PRODUCT.md): what Modly owns and excludes.
-- [Architecture phases](docs/architecture/phase-0.md): the implementation path from launcher cleanup through diagnostic workflows. Continue through the numbered phase documents for details.
-- [Versioning](docs/VERSIONING.md): SemVer and release artifact checks.
+Modly manages pack contents; it does not launch Minecraft or manage accounts. See the [product scope](docs/PRODUCT.md) for details.

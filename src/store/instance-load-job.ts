@@ -4,8 +4,9 @@ import { create } from "zustand";
 import { api } from "@/lib/api";
 import { getResolvedConfigPath } from "@/lib/instance-paths";
 import type { Instance } from "@/lib/types";
-import { startModAuditJob } from "@/store/mod-audit-job";
+import { startPackHealthJob } from "@/store/pack-health-job";
 import { acquireModChangeJob, releaseModChangeJob, useModChangeJobLock } from "@/store/mod-change-job-lock";
+import { routeWorker, workerResources } from "@/store/worker-scheduler";
 
 type Status = "idle" | "running" | "success" | "error" | "cancelled";
 
@@ -51,7 +52,7 @@ export const useInstanceLoadJob = create<InstanceLoadJobState>((set, get) => ({
   toggleMinimized: () => set((job) => ({ minimized: !job.minimized })),
 }));
 
-export function startInstanceLoadJob(instance: Instance, auditAfterScan: boolean, queryClient: QueryClient): boolean {
+function runInstanceLoadJob(instance: Instance, auditAfterScan: boolean, queryClient: QueryClient): boolean {
   if (useInstanceLoadJob.getState().status === "running") return false;
   const jobId = crypto.randomUUID();
   useInstanceLoadJob.setState({ status: "running", visible: true, instanceName: instance.name, jobId, waiting: true, completed: 0, total: 5, currentMod: "", modScanDone: false, error: null, cancelRequested: false, minimized: false });
@@ -101,7 +102,6 @@ export function startInstanceLoadJob(instance: Instance, auditAfterScan: boolean
         queryClient.invalidateQueries({ queryKey: ["instances"] }),
         queryClient.invalidateQueries({ queryKey: ["logs"] }),
         queryClient.invalidateQueries({ queryKey: ["mods", instance.id] }),
-        queryClient.invalidateQueries({ queryKey: ["mod-integrity-audit", instance.id] }),
         ...(["resourcePack", "shaderPack", "datapack"] as const).map((kind) => queryClient.invalidateQueries({ queryKey: ["packs", instance.id, kind] })),
         queryClient.invalidateQueries({ queryKey: ["categories", instance.id] }),
       ]);
@@ -116,11 +116,22 @@ export function startInstanceLoadJob(instance: Instance, auditAfterScan: boolean
       useInstanceLoadJob.setState({ jobId: null, waiting: false });
       if (lockAcquired) releaseModChangeJob("instance-load");
       if (auditAfterScan && modsScanned && !useInstanceLoadJob.getState().cancelRequested) {
-        startModAuditJob(instance.id, queryClient);
+        startPackHealthJob(instance, queryClient);
       }
     }
   })();
   return true;
+}
+
+export function startInstanceLoadJob(instance: Instance, auditAfterScan: boolean, queryClient: QueryClient): boolean {
+  return routeWorker({
+    key: `instance-load:${instance.id}`,
+    label: `Load instance · ${instance.name}`,
+    resources: workerResources("mod", instance.id),
+    canStart: () => !useModChangeJobLock.getState().activeJob,
+    store: useInstanceLoadJob,
+    start: () => runInstanceLoadJob(instance, auditAfterScan, queryClient),
+  });
 }
 
 let stopWaiting: (() => void) | null = null;

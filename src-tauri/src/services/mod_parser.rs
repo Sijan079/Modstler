@@ -1,4 +1,5 @@
-use std::io::Read;
+use std::collections::BTreeSet;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -45,22 +46,48 @@ pub fn parse_mod_jar_observed_for_loader(
         };
         let mut metadata = metadata
             .with_context(|| format!("Could not read manifest {manifest} in {}", path.display()))?;
-        for embedded in archive
+        let mut embedded_paths = archive
             .file_names()
             .filter(|name| name.starts_with("META-INF/jarjar/") && name.ends_with(".jar"))
-        {
-            if !metadata
-                .dependencies
-                .iter()
-                .any(|dependency| dependency.kind == "embedded" && dependency.mod_id == embedded)
-            {
-                metadata.dependencies.push(ModDependency {
-                    mod_id: embedded.to_string(),
-                    version_range: None,
-                    kind: "embedded".to_string(),
-                    side: None,
-                });
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>();
+        for dependency in &metadata.dependencies {
+            if dependency.kind == "embedded" {
+                embedded_paths.insert(dependency.mod_id.clone());
             }
+        }
+        let mut jarjar_metadata = String::new();
+        if read_zip_entry(
+            &mut archive,
+            "META-INF/jarjar/metadata.json",
+            &mut jarjar_metadata,
+        )
+        .is_ok()
+        {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&jarjar_metadata) {
+                if let Some(jars) = value.get("jars").and_then(|jars| jars.as_array()) {
+                    for jar in jars {
+                        if let Some(path) = jar.get("path").and_then(|path| path.as_str()) {
+                            if path.ends_with(".jar") {
+                                embedded_paths.insert(path.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        metadata.dependencies.retain(|dependency| dependency.kind != "embedded");
+        let mut embedded_ids = BTreeSet::new();
+        for embedded in embedded_paths {
+            embedded_ids.extend(embedded_mod_ids(&mut archive, &embedded, metadata.loader));
+        }
+        for embedded_id in embedded_ids {
+            metadata.dependencies.push(ModDependency {
+                mod_id: embedded_id,
+                version_range: None,
+                kind: "embedded".to_string(),
+                side: None,
+            });
         }
         metadata
             .dependencies
@@ -68,6 +95,72 @@ pub fn parse_mod_jar_observed_for_loader(
         return Ok(Some((finalize_metadata(metadata, path), manifest)));
     }
     Ok(None)
+}
+
+fn embedded_mod_ids(
+    archive: &mut ZipArchive<std::fs::File>,
+    path: &str,
+    loader: LoaderKind,
+) -> Vec<String> {
+    let mut bytes = Vec::new();
+    let Some(mut entry) = archive.by_name(path).ok() else {
+        return vec![];
+    };
+    if entry.read_to_end(&mut bytes).is_err() {
+        return vec![];
+    }
+    let Ok(mut nested) = ZipArchive::new(Cursor::new(bytes)) else {
+        return vec![];
+    };
+    let manifests = match loader {
+        LoaderKind::NeoForge => vec![("META-INF/neoforge.mods.toml", LoaderKind::NeoForge)],
+        LoaderKind::Forge => vec![("META-INF/mods.toml", LoaderKind::Forge)],
+        LoaderKind::Fabric | LoaderKind::Quilt => vec![("fabric.mod.json", LoaderKind::Fabric)],
+        LoaderKind::Unknown => vec![
+            ("META-INF/neoforge.mods.toml", LoaderKind::NeoForge),
+            ("META-INF/mods.toml", LoaderKind::Forge),
+            ("fabric.mod.json", LoaderKind::Fabric),
+        ],
+    };
+    for (manifest, manifest_loader) in manifests {
+        if let Ok(mut file) = nested.by_name(manifest) {
+            let mut content = String::new();
+            if file.read_to_string(&mut content).is_err() {
+                return vec![];
+            }
+            let ids = if manifest_loader == LoaderKind::Fabric {
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) else {
+                    return vec![];
+                };
+                let mut ids = value
+                    .get("id")
+                    .and_then(|id| id.as_str())
+                    .map(str::to_string)
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                if let Some(provided) = value.get("provides").and_then(|value| value.as_array()) {
+                    ids.extend(
+                        provided
+                            .iter()
+                            .filter_map(|id| id.as_str().map(str::to_string)),
+                    );
+                }
+                ids
+            } else {
+                let metadata = parse_mods_toml(&content, manifest_loader);
+                metadata
+                    .mod_id
+                    .into_iter()
+                    .chain(metadata.provided_mod_ids)
+                    .collect()
+            };
+            return ids
+                .into_iter()
+                .filter(|id: &String| !id.trim().is_empty())
+                .collect();
+        }
+    }
+    vec![]
 }
 
 fn manifest_order(loader: LoaderKind) -> [&'static str; 4] {
@@ -193,7 +286,6 @@ fn try_parse_fabric(archive: &mut ZipArchive<std::fs::File>) -> Result<Option<Mo
         provides: Option<Vec<String>>,
         name: Option<String>,
         version: Option<String>,
-        description: Option<String>,
         authors: Option<Vec<FabricPerson>>,
         depends: Option<serde_json::Value>,
         recommends: Option<serde_json::Value>,
@@ -462,7 +554,6 @@ fn try_parse_legacy_mcmod(archive: &mut ZipArchive<std::fs::File>) -> Result<Opt
         modid: Option<String>,
         name: Option<String>,
         version: Option<String>,
-        description: Option<String>,
         author: Option<String>,
     }
 
@@ -722,6 +813,92 @@ mod tests {
             .0;
         std::fs::remove_file(&path).unwrap();
         assert_eq!(metadata.side, ModSide::Both);
+    }
+
+    #[test]
+    fn detects_all_mod_ids_at_the_path_declared_by_jarjar_metadata() {
+        let path = std::env::temp_dir().join(format!(
+            "modly-jarjar-ids-{}.jar",
+            uuid::Uuid::new_v4()
+        ));
+        let mut nested_bytes = std::io::Cursor::new(Vec::new());
+        let mut nested = ZipWriter::new(&mut nested_bytes);
+        nested
+            .start_file("META-INF/neoforge.mods.toml", SimpleFileOptions::default())
+            .unwrap();
+        nested
+            .write_all(b"[[mods]]\nmodId = \"nested_core\"\nversion = \"2.0\"\n[[mods]]\nmodId = \"nested_api\"\nversion = \"2.0\"\n")
+            .unwrap();
+        nested.finish().unwrap();
+
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("META-INF/neoforge.mods.toml", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"[[mods]]\nmodId = \"outer_mod\"\nversion = \"2.0\"\n[[dependencies.outer_mod]]\nmodId = \"nested_core\"\ntype = \"required\"\n[[dependencies.outer_mod]]\nmodId = \"nested_api\"\ntype = \"required\"\n")
+            .unwrap();
+        zip.start_file("META-INF/jarjar/metadata.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"jars":[{"path":"bundled/components.jar"}]}"#)
+            .unwrap();
+        zip.start_file("bundled/components.jar", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(nested_bytes.get_ref()).unwrap();
+        zip.finish().unwrap();
+
+        let metadata = parse_mod_jar_observed_for_loader(&path, LoaderKind::NeoForge)
+            .unwrap()
+            .unwrap()
+            .0;
+        std::fs::remove_file(&path).unwrap();
+        let embedded = metadata
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.kind == "embedded")
+            .map(|dependency| dependency.mod_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(embedded, vec!["nested_api", "nested_core"]);
+    }
+
+    #[test]
+    fn fabric_embedded_jars_use_the_nested_manifest_id() {
+        let path = std::env::temp_dir().join(format!(
+            "modly-fabric-nested-{}.jar",
+            uuid::Uuid::new_v4()
+        ));
+        let mut nested_bytes = std::io::Cursor::new(Vec::new());
+        let mut nested = ZipWriter::new(&mut nested_bytes);
+        nested
+            .start_file("fabric.mod.json", SimpleFileOptions::default())
+            .unwrap();
+        nested
+            .write_all(br#"{"id":"nested_mod","provides":["nested_alias"],"version":"1.0"}"#)
+            .unwrap();
+        nested.finish().unwrap();
+
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("fabric.mod.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"id":"outer_mod","version":"1.0","depends":{"nested_alias":"*"},"jars":[{"file":"libs/nested.jar"},{"file":"libs/missing.jar"}]}"#)
+            .unwrap();
+        zip.start_file("libs/nested.jar", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(nested_bytes.get_ref()).unwrap();
+        zip.finish().unwrap();
+
+        let metadata = parse_mod_jar_observed_for_loader(&path, LoaderKind::Fabric)
+            .unwrap()
+            .unwrap()
+            .0;
+        std::fs::remove_file(&path).unwrap();
+        let embedded = metadata
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.kind == "embedded")
+            .map(|dependency| dependency.mod_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(embedded, vec!["nested_alias", "nested_mod"]);
+        assert!(!embedded.contains(&"libs/nested.jar"));
+        assert!(!embedded.contains(&"libs/missing.jar"));
     }
 
     #[test]

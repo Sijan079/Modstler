@@ -21,6 +21,7 @@ use crate::models::mod_metadata::{
     UpdateModMetadataInput, UpdateModRelationshipInput, UpsertModSuggestionInput,
 };
 use crate::models::pack_item::{PackItem, PackItemMetadata, PackType, UpdatePackItemMetadataInput};
+use crate::models::pack_truth::SavedPackHealthCheck;
 use crate::models::scout::{ScoutAnalysis, ScoutRecommendationDecision, ScoutTarget};
 use crate::models::settings::AppSettings;
 use crate::models::updates::{SavedUpdateCheck, UpdateRow};
@@ -128,6 +129,7 @@ CREATE TABLE IF NOT EXISTS pack_items (
     pack_type TEXT NOT NULL,
     file_name TEXT NOT NULL,
     file_path TEXT NOT NULL,
+    installed_at TEXT NOT NULL DEFAULT '',
     is_dir INTEGER NOT NULL DEFAULT 0,
     enabled INTEGER NOT NULL DEFAULT 1,
     hash_sha256 TEXT,
@@ -149,6 +151,12 @@ CREATE TABLE IF NOT EXISTS update_checks (
     instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
     checked_at TEXT NOT NULL,
     rows_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pack_health_checks (
+    instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+    checked_at TEXT NOT NULL,
+    result_json TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS config_mod_ids (
@@ -364,6 +372,20 @@ impl Database {
         )?;
         reset_legacy_mod_side_defaults(&conn)?;
         ensure_column(&conn, "pack_items", "hash_sha256", "TEXT")?;
+        ensure_column(&conn, "pack_items", "installed_at", "TEXT NOT NULL DEFAULT ''")?;
+        {
+            let mut stmt = conn.prepare("SELECT id, file_path FROM pack_items WHERE installed_at = ''")?;
+            let entries = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (id, path) in entries {
+                let timestamp = std::fs::metadata(path)
+                    .ok()
+                    .and_then(|metadata| metadata.created().or_else(|_| metadata.modified()).ok())
+                    .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339())
+                    .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+                conn.execute("UPDATE pack_items SET installed_at = ?1 WHERE id = ?2", params![timestamp, id])?;
+            }
+        }
         let cleared_pack_update_cache: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'cleared_pack_update_cache_v1')",
             [],
@@ -754,32 +776,146 @@ impl Database {
         id: &str,
         new_name: &str,
         new_game_dir: &str,
+        mut progress: impl FnMut(u64, u64, &str),
     ) -> Result<Instance> {
         let source = self
             .get_instance(id)?
             .ok_or_else(|| anyhow::anyhow!("Source instance not found"))?;
+        let source_path = std::path::Path::new(&source.game_dir);
         let target_path = std::path::Path::new(new_game_dir);
         if target_path.exists() {
             anyhow::bail!("Target instance directory already exists");
         }
-        if source.game_dir == new_game_dir {
+        if source.game_dir == new_game_dir || target_path.starts_with(source_path) {
             anyhow::bail!("Target instance directory must be different from the source");
         }
-        if !std::path::Path::new(&source.game_dir).is_dir() {
+        if !source_path.is_dir() {
             anyhow::bail!("Source instance directory does not exist");
         }
-        std::fs::create_dir_all(new_game_dir)?;
-        if let Err(error) = copy_dir_recursive(&source.game_dir, new_game_dir) {
-            let _ = std::fs::remove_dir_all(new_game_dir);
-            return Err(error);
+        let mut total = count_files(source_path)?;
+        for override_path in [
+            &source.resource_packs_path,
+            &source.shader_packs_path,
+            &source.data_packs_path,
+            &source.config_path,
+        ] {
+            if let Some(path) = override_path {
+                let path = std::path::Path::new(path);
+                if path.exists() && !path.starts_with(source_path) {
+                    total += count_files(path)?;
+                }
+            }
         }
-
-        let created = self.create_instance(CreateInstanceInput {
-            name: new_name.to_string(),
-            game_dir: new_game_dir.to_string(),
-            loader: source.loader,
-            mc_version: source.mc_version,
-        });
+        for kind in [PackType::ResourcePack, PackType::ShaderPack, PackType::Datapack] {
+            let active = source.resolved_pack_path(kind);
+            if let Some(parent) = active.parent() {
+                let disabled = parent.join(".modly-disabled-packs").join(kind.folder_name());
+                if disabled.exists() && !disabled.starts_with(source_path) {
+                    total += count_files(&disabled)?;
+                }
+            }
+        }
+        let mut completed = 0;
+        progress(0, total, "");
+        std::fs::create_dir_all(new_game_dir)?;
+        let created = (|| -> Result<Instance> {
+            copy_dir_recursive(
+                source_path,
+                target_path,
+                &mut completed,
+                total,
+                &mut progress,
+            )?;
+            let resource_packs_path = copy_instance_override(
+                source_path,
+                target_path,
+                &source.resource_packs_path,
+                "resourcepacks",
+                &mut completed,
+                total,
+                &mut progress,
+            )?;
+            let shader_packs_path = copy_instance_override(
+                source_path,
+                target_path,
+                &source.shader_packs_path,
+                "shaderpacks",
+                &mut completed,
+                total,
+                &mut progress,
+            )?;
+            let data_packs_path = copy_instance_override(
+                source_path,
+                target_path,
+                &source.data_packs_path,
+                "datapacks",
+                &mut completed,
+                total,
+                &mut progress,
+            )?;
+            for (kind, override_path) in [
+                (PackType::ResourcePack, &resource_packs_path),
+                (PackType::ShaderPack, &shader_packs_path),
+                (PackType::Datapack, &data_packs_path),
+            ] {
+                let old_active = source.resolved_pack_path(kind);
+                let old_disabled = old_active.parent().unwrap().join(".modly-disabled-packs").join(kind.folder_name());
+                if old_disabled.exists() && !old_disabled.starts_with(source_path) {
+                    let new_active = override_path.as_deref().map(PathBuf::from)
+                        .unwrap_or_else(|| target_path.join(kind.folder_name()));
+                    let new_disabled = new_active.parent().unwrap().join(".modly-disabled-packs").join(kind.folder_name());
+                    copy_dir_recursive(&old_disabled, &new_disabled, &mut completed, total, &mut progress)?;
+                }
+            }
+            let config_path = copy_instance_override(
+                source_path,
+                target_path,
+                &source.config_path,
+                "config",
+                &mut completed,
+                total,
+                &mut progress,
+            )?;
+            let new_id = Uuid::new_v4().to_string();
+            let now = chrono::Utc::now().to_rfc3339();
+            let mut conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO instances (id, name, game_dir, loader, mc_version, icon,
+                    resource_packs_path, shader_packs_path, data_packs_path, config_path,
+                    created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                params![
+                    new_id,
+                    new_name,
+                    new_game_dir,
+                    source.loader.as_str(),
+                    source.mc_version,
+                    source.icon,
+                    resource_packs_path,
+                    shader_packs_path,
+                    data_packs_path,
+                    config_path,
+                    now
+                ],
+            )?;
+            clone_instance_records(
+                &tx,
+                &source,
+                &new_id,
+                new_game_dir,
+                [
+                    &resource_packs_path,
+                    &shader_packs_path,
+                    &data_packs_path,
+                    &config_path,
+                ],
+            )?;
+            tx.commit()?;
+            drop(conn);
+            self.get_instance(&new_id)?
+                .ok_or_else(|| anyhow::anyhow!("Instance not found after duplicate"))
+        })();
         if created.is_err() {
             let _ = std::fs::remove_dir_all(new_game_dir);
         }
@@ -1604,30 +1740,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn get_mod_suggestion_by_path(
-        &self,
-        instance_id: &str,
-        file_path: &str,
-    ) -> Result<Option<ModSuggestion>> {
-        let suggestion = {
-            let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-            let mut stmt = conn.prepare(
-                "SELECT id, instance_id, file_name, file_path, enabled, hash_sha256, source_url, metadata_json
-                 FROM mod_suggestions WHERE instance_id = ?1 AND file_path = ?2",
-            )?;
-            let mut rows =
-                stmt.query_map(params![instance_id, file_path], Self::row_to_mod_suggestion)?;
-            rows.next().transpose()?
-        };
-        Ok(match suggestion {
-            Some(s) => self
-                .attach_categories_to_suggestions(vec![s])?
-                .into_iter()
-                .next(),
-            None => None,
-        })
-    }
-
     pub fn list_categories(&self, instance_id: &str) -> Result<Vec<InstanceCategory>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
@@ -1915,6 +2027,29 @@ impl Database {
         Ok(rows.next().transpose()?)
     }
 
+    pub fn save_pack_health_check(&self, instance_id: &str, result: &Value) -> Result<SavedPackHealthCheck> {
+        let checked_at = chrono::Utc::now().to_rfc3339();
+        let result_json = serde_json::to_string(result)?;
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO pack_health_checks (instance_id, checked_at, result_json)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(instance_id) DO UPDATE SET
+               checked_at = excluded.checked_at,
+               result_json = excluded.result_json",
+            params![instance_id, checked_at, result_json],
+        )?;
+        Ok(SavedPackHealthCheck { instance_id: instance_id.to_string(), checked_at, result: result.clone() })
+    }
+
+    pub fn get_pack_health_check(&self, instance_id: &str) -> Result<Option<SavedPackHealthCheck>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare("SELECT instance_id, checked_at, result_json FROM pack_health_checks WHERE instance_id = ?1")?;
+        let mut rows = stmt.query_map(params![instance_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+        let Some((instance_id, checked_at, result_json)) = rows.next().transpose()? else { return Ok(None); };
+        Ok(Some(SavedPackHealthCheck { instance_id, checked_at, result: serde_json::from_str(&result_json)? }))
+    }
+
     pub fn save_pack_truth_snapshot(
         &self,
         instance_id: &str,
@@ -2177,6 +2312,7 @@ impl Database {
         Ok(restored_edges)
     }
 
+    #[cfg(test)]
     pub fn delete_mod(&self, mod_id: &str) -> Result<()> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute("DELETE FROM mods WHERE id = ?1", params![mod_id])?;
@@ -2201,7 +2337,7 @@ impl Database {
     pub fn list_pack_items(&self, instance_id: &str, pack_type: PackType) -> Result<Vec<PackItem>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT id, instance_id, pack_type, file_name, file_path, is_dir, enabled, metadata_json
+            "SELECT id, instance_id, pack_type, file_name, file_path, is_dir, enabled, metadata_json, installed_at
              FROM pack_items WHERE instance_id = ?1 AND pack_type = ?2 ORDER BY file_name",
         )?;
         let rows = stmt.query_map(
@@ -2222,6 +2358,7 @@ impl Database {
             pack_type: PackType::from_str(&row.get::<_, String>(2)?),
             file_name: row.get(3)?,
             file_path: row.get(4)?,
+            installed_at: row.get(8)?,
             is_dir: row.get::<_, i32>(5)? != 0,
             enabled: row.get::<_, i32>(6)? != 0,
             metadata,
@@ -2236,7 +2373,7 @@ impl Database {
     ) -> Result<Option<PackItem>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT id, instance_id, pack_type, file_name, file_path, is_dir, enabled, metadata_json
+            "SELECT id, instance_id, pack_type, file_name, file_path, is_dir, enabled, metadata_json, installed_at
              FROM pack_items WHERE instance_id = ?1 AND pack_type = ?2 AND file_path = ?3",
         )?;
         let mut rows = stmt.query_map(
@@ -2249,7 +2386,7 @@ impl Database {
     pub fn get_pack_item_by_id(&self, item_id: &str) -> Result<Option<PackItem>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT id, instance_id, pack_type, file_name, file_path, is_dir, enabled, metadata_json
+            "SELECT id, instance_id, pack_type, file_name, file_path, is_dir, enabled, metadata_json, installed_at
              FROM pack_items WHERE id = ?1",
         )?;
         let mut rows = stmt.query_map(params![item_id], Self::row_to_pack_item)?;
@@ -2259,7 +2396,7 @@ impl Database {
     pub fn upsert_pack_item(&self, item: &PackItem) -> Result<()> {
         let existing =
             self.get_pack_item_by_path(&item.instance_id, item.pack_type, &item.file_path)?;
-        let (id, enabled, metadata) = if let Some(existing) = existing {
+        let (id, enabled, metadata, installed_at) = if let Some(existing) = existing {
             let keep_metadata = existing
                 .metadata
                 .as_ref()
@@ -2267,15 +2404,16 @@ impl Database {
                 .unwrap_or(false);
             (
                 existing.id,
-                existing.enabled,
+                item.enabled,
                 if keep_metadata {
                     existing.metadata
                 } else {
                     item.metadata.clone()
                 },
+                existing.installed_at,
             )
         } else {
-            (item.id.clone(), item.enabled, item.metadata.clone())
+            (item.id.clone(), item.enabled, item.metadata.clone(), item.installed_at.clone())
         };
 
         let metadata_json = metadata
@@ -2284,8 +2422,8 @@ impl Database {
             .transpose()?;
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute(
-            "INSERT INTO pack_items (id, instance_id, pack_type, file_name, file_path, is_dir, enabled, metadata_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO pack_items (id, instance_id, pack_type, file_name, file_path, is_dir, enabled, metadata_json, installed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(instance_id, pack_type, file_path) DO UPDATE SET
                file_name = excluded.file_name,
                is_dir = excluded.is_dir,
@@ -2299,7 +2437,8 @@ impl Database {
                 item.file_path,
                 item.is_dir as i32,
                 enabled as i32,
-                metadata_json
+                metadata_json,
+                installed_at
             ],
         )?;
         Ok(())
@@ -2334,6 +2473,24 @@ impl Database {
         conn.execute(
             "UPDATE pack_items SET enabled = ?1 WHERE id = ?2",
             params![enabled as i32, item_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_pack_item_file_state(&self, item_id: &str, file_path: &str, enabled: bool) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "UPDATE pack_items SET file_path = ?1, enabled = ?2 WHERE id = ?3",
+            params![file_path, enabled as i32, item_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_pack_item_by_path(&self, instance_id: &str, pack_type: PackType, file_path: &str) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "DELETE FROM pack_items WHERE instance_id = ?1 AND pack_type = ?2 AND file_path = ?3",
+            params![instance_id, pack_type.as_str(), file_path],
         )?;
         Ok(())
     }
@@ -2403,15 +2560,30 @@ fn normalize_url(url: Option<String>) -> Option<String> {
     }
 }
 
-fn copy_dir_recursive(src: &str, dst: &str) -> Result<()> {
-    let src_path = std::path::Path::new(src);
-    if !src_path.is_dir() {
+fn count_files(path: &std::path::Path) -> Result<u64> {
+    let mut total = 0;
+    for entry in walkdir::WalkDir::new(path) {
+        if entry?.file_type().is_file() {
+            total += 1;
+        }
+    }
+    Ok(total)
+}
+
+fn copy_dir_recursive(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    completed: &mut u64,
+    total: u64,
+    progress: &mut impl FnMut(u64, u64, &str),
+) -> Result<()> {
+    if !src.is_dir() {
         anyhow::bail!("Source instance directory does not exist");
     }
-    for entry in walkdir::WalkDir::new(src_path) {
+    for entry in walkdir::WalkDir::new(src) {
         let entry = entry?;
-        let rel = entry.path().strip_prefix(src_path)?;
-        let target = std::path::Path::new(dst).join(rel);
+        let rel = entry.path().strip_prefix(src)?;
+        let target = dst.join(rel);
         if entry.file_type().is_dir() {
             std::fs::create_dir_all(&target)?;
         } else if entry.file_type().is_file() {
@@ -2419,8 +2591,138 @@ fn copy_dir_recursive(src: &str, dst: &str) -> Result<()> {
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::copy(entry.path(), &target)?;
+            *completed += 1;
+            progress(*completed, total, &entry.file_name().to_string_lossy());
         }
     }
+    Ok(())
+}
+
+fn copy_instance_override(
+    source_root: &std::path::Path,
+    target_root: &std::path::Path,
+    override_path: &Option<String>,
+    folder: &str,
+    completed: &mut u64,
+    total: u64,
+    progress: &mut impl FnMut(u64, u64, &str),
+) -> Result<Option<String>> {
+    let Some(path) = override_path else {
+        return Ok(None);
+    };
+    let source = std::path::Path::new(path);
+    let target = source
+        .strip_prefix(source_root)
+        .map(|relative| target_root.join(relative))
+        .unwrap_or_else(|_| target_root.join(folder));
+    if source.exists() && !source.starts_with(source_root) {
+        copy_dir_recursive(source, &target, completed, total, progress)?;
+    }
+    Ok(Some(target.to_string_lossy().into_owned()))
+}
+
+fn clone_instance_records(
+    tx: &rusqlite::Transaction<'_>,
+    source: &Instance,
+    new_id: &str,
+    new_game_dir: &str,
+    overrides: [&Option<String>; 4],
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO mods (id, instance_id, file_name, file_path, installed_at, enabled,
+            to_be_deleted, hash_sha256, source_url, metadata_json)
+         SELECT ?1 || ':' || id, ?1, file_name, ?2 || substr(file_path, length(?3) + 1),
+            installed_at, enabled, to_be_deleted, hash_sha256, source_url, metadata_json
+         FROM mods WHERE instance_id = ?4",
+        params![new_id, new_game_dir, source.game_dir, source.id],
+    )?;
+    tx.execute(
+        "INSERT INTO instance_categories (id, instance_id, name, color)
+         SELECT ?1 || ':' || id, ?1, name, color
+         FROM instance_categories WHERE instance_id = ?2",
+        params![new_id, source.id],
+    )?;
+    tx.execute(
+        "INSERT INTO mod_category_tags (mod_id, category_id)
+         SELECT ?1 || ':' || tags.mod_id, ?1 || ':' || tags.category_id
+         FROM mod_category_tags tags JOIN mods ON mods.id = tags.mod_id
+         WHERE mods.instance_id = ?2",
+        params![new_id, source.id],
+    )?;
+    tx.execute(
+        "INSERT INTO mod_relationships (id, instance_id, source_mod_id, target_mod_id,
+            relationship_type, created_at)
+         SELECT ?1 || ':' || id, ?1, ?1 || ':' || source_mod_id,
+            ?1 || ':' || target_mod_id, relationship_type, created_at
+         FROM mod_relationships WHERE instance_id = ?2",
+        params![new_id, source.id],
+    )?;
+    tx.execute(
+        "INSERT INTO mod_relationship_exclusions (instance_id, source_mod_id, target_mod_id)
+         SELECT ?1, ?1 || ':' || source_mod_id, ?1 || ':' || target_mod_id
+         FROM mod_relationship_exclusions WHERE instance_id = ?2",
+        params![new_id, source.id],
+    )?;
+    let old_paths = [
+        source.resolved_pack_path(PackType::ResourcePack),
+        source.resolved_pack_path(PackType::ShaderPack),
+        source.resolved_pack_path(PackType::Datapack),
+    ];
+    let new_paths = [
+        PackType::ResourcePack,
+        PackType::ShaderPack,
+        PackType::Datapack,
+    ]
+    .iter()
+    .enumerate()
+    .map(|(index, pack_type)| {
+        overrides[index]
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(new_game_dir).join(pack_type.folder_name()))
+    })
+    .collect::<Vec<_>>();
+    let old_disabled = old_paths.iter().zip([PackType::ResourcePack, PackType::ShaderPack, PackType::Datapack])
+        .map(|(path, kind)| path.parent().unwrap().join(".modly-disabled-packs").join(kind.folder_name()))
+        .collect::<Vec<_>>();
+    let new_disabled = new_paths.iter().zip([PackType::ResourcePack, PackType::ShaderPack, PackType::Datapack])
+        .map(|(path, kind)| path.parent().unwrap().join(".modly-disabled-packs").join(kind.folder_name()))
+        .collect::<Vec<_>>();
+    tx.execute(
+        "INSERT INTO pack_items (id, instance_id, pack_type, file_name, file_path,
+            is_dir, enabled, hash_sha256, metadata_json, installed_at)
+         SELECT ?1 || ':' || id, ?1, pack_type, file_name,
+            CASE pack_type
+                WHEN 'resourcePack' THEN CASE WHEN enabled = 0 AND substr(file_path, 1, length(?9)) = ?9
+                    THEN ?10 || substr(file_path, length(?9) + 1) ELSE ?2 || substr(file_path, length(?3) + 1) END
+                WHEN 'shaderPack' THEN CASE WHEN enabled = 0 AND substr(file_path, 1, length(?11)) = ?11
+                    THEN ?12 || substr(file_path, length(?11) + 1) ELSE ?4 || substr(file_path, length(?5) + 1) END
+                ELSE CASE WHEN enabled = 0 AND substr(file_path, 1, length(?13)) = ?13
+                    THEN ?14 || substr(file_path, length(?13) + 1) ELSE ?6 || substr(file_path, length(?7) + 1) END
+            END, is_dir, enabled, hash_sha256, metadata_json, installed_at
+         FROM pack_items WHERE instance_id = ?8",
+        params![
+            new_id,
+            new_paths[0].to_string_lossy(),
+            old_paths[0].to_string_lossy(),
+            new_paths[1].to_string_lossy(),
+            old_paths[1].to_string_lossy(),
+            new_paths[2].to_string_lossy(),
+            old_paths[2].to_string_lossy(),
+            source.id,
+            old_disabled[0].to_string_lossy(),
+            new_disabled[0].to_string_lossy(),
+            old_disabled[1].to_string_lossy(),
+            new_disabled[1].to_string_lossy(),
+            old_disabled[2].to_string_lossy(),
+            new_disabled[2].to_string_lossy()
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO config_mod_ids (instance_id, mod_id)
+         SELECT ?1, mod_id FROM config_mod_ids WHERE instance_id = ?2",
+        params![new_id, source.id],
+    )?;
     Ok(())
 }
 
@@ -2436,6 +2738,48 @@ mod tests {
     fn test_db() -> Database {
         let dir = std::env::temp_dir().join(format!("modly-db-test-{}", Uuid::new_v4()));
         Database::new(dir).expect("db should initialize")
+    }
+
+    #[test]
+    fn pack_install_time_survives_rescan() {
+        let db = test_db();
+        let instance = db.create_instance(CreateInstanceInput {
+            name: "Pack sort".into(), game_dir: "pack-sort-test".into(),
+            loader: LoaderType::Fabric, mc_version: None,
+        }).unwrap();
+        let mut item = PackItem {
+            id: Uuid::new_v4().to_string(), instance_id: instance.id.clone(),
+            pack_type: PackType::ResourcePack, file_name: "example.zip".into(),
+            file_path: "example.zip".into(), installed_at: "2024-01-01T00:00:00+00:00".into(),
+            is_dir: false, enabled: true, metadata: None,
+        };
+        db.upsert_pack_item(&item).unwrap();
+        item.installed_at = "2026-01-01T00:00:00+00:00".into();
+        db.upsert_pack_item(&item).unwrap();
+        assert_eq!(db.list_pack_items(&instance.id, PackType::ResourcePack).unwrap()[0].installed_at, "2024-01-01T00:00:00+00:00");
+    }
+
+    #[test]
+    fn pack_health_check_survives_database_reopen() {
+        let dir = std::env::temp_dir().join(format!("modly-health-history-{}", Uuid::new_v4()));
+        let db = Database::new(dir.clone()).unwrap();
+        let instance = db
+            .create_instance(CreateInstanceInput {
+                name: "Health history".into(),
+                game_dir: dir.join("game").to_string_lossy().to_string(),
+                loader: LoaderType::Fabric,
+                mc_version: None,
+            })
+            .unwrap();
+        let result = serde_json::json!({"checkedMods": 2, "findings": [{"severity": "warning"}]});
+        db.save_pack_health_check(&instance.id, &result).unwrap();
+        drop(db);
+
+        let reopened = Database::new(dir).unwrap();
+        let saved = reopened.get_pack_health_check(&instance.id).unwrap().unwrap();
+        assert_eq!(saved.result, result);
+        assert_eq!(saved.instance_id, instance.id);
+        assert!(!saved.checked_at.is_empty());
     }
 
     #[test]
@@ -3134,6 +3478,36 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_instance_keeps_disabled_pack_outside_active_folder() {
+        let root = std::env::temp_dir().join(format!("modly-duplicate-disabled-{}", Uuid::new_v4()));
+        let source_dir = root.join("source");
+        let target_dir = root.join("copy");
+        let disabled = source_dir.join(".modly-disabled-packs").join("resourcepacks").join("sample.zip");
+        std::fs::create_dir_all(disabled.parent().unwrap()).unwrap();
+        std::fs::write(&disabled, b"resource pack").unwrap();
+        let db = test_db();
+        let source = db.create_instance(CreateInstanceInput {
+            name: "Source".into(), game_dir: source_dir.to_string_lossy().to_string(),
+            loader: LoaderType::Fabric, mc_version: None,
+        }).unwrap();
+        db.upsert_pack_item(&PackItem {
+            id: Uuid::new_v4().to_string(), instance_id: source.id.clone(),
+            pack_type: PackType::ResourcePack, file_name: "sample.zip".into(),
+            file_path: disabled.to_string_lossy().to_string(), is_dir: false,
+            installed_at: chrono::Utc::now().to_rfc3339(), enabled: false, metadata: None,
+        }).unwrap();
+
+        let copy = db.duplicate_instance(&source.id, "Copy", &target_dir.to_string_lossy(), |_, _, _| {}).unwrap();
+        let copied = db.list_pack_items(&copy.id, PackType::ResourcePack).unwrap();
+        assert_eq!(copied.len(), 1);
+        assert!(!copied[0].enabled);
+        assert_eq!(copied[0].file_path, target_dir.join(".modly-disabled-packs").join("resourcepacks").join("sample.zip").to_string_lossy());
+        assert!(std::path::Path::new(&copied[0].file_path).exists());
+        assert!(!target_dir.join("resourcepacks/sample.zip").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn duplicate_instance_rejects_existing_target_directory() {
         let db = test_db();
         let source = db
@@ -3153,6 +3527,7 @@ mod tests {
                 &source.id,
                 "Copy",
                 existing_dir.to_str().expect("temp path should be valid"),
+                |_, _, _| {},
             )
             .expect_err("existing target dir should be rejected");
 
@@ -3165,9 +3540,27 @@ mod tests {
         let root = std::env::temp_dir().join(format!("modly-duplicate-test-{}", Uuid::new_v4()));
         let source_dir = root.join("source");
         let target_dir = root.join("copy");
+        let external_config = root.join("external-config");
+        let external_shaders = root.join("external-shaders");
+        let disabled_shader = root.join(".modly-disabled-packs").join("shaderpacks").join("disabled.zip");
         std::fs::create_dir_all(source_dir.join("mods")).expect("source directory should exist");
         std::fs::write(source_dir.join("mods").join("example.jar"), b"mod content")
             .expect("source file should be written");
+        for (folder, file) in [
+            ("saves", "world.dat"),
+            ("resourcepacks", "textures.zip"),
+            ("shaderpacks", "shaders.zip"),
+            ("datapacks", "data.zip"),
+        ] {
+            std::fs::create_dir_all(source_dir.join(folder)).unwrap();
+            std::fs::write(source_dir.join(folder).join(file), folder).unwrap();
+        }
+        std::fs::create_dir_all(&external_config).unwrap();
+        std::fs::write(external_config.join("example.toml"), b"setting=true").unwrap();
+        std::fs::create_dir_all(&external_shaders).unwrap();
+        std::fs::write(external_shaders.join("external.zip"), b"shader content").unwrap();
+        std::fs::create_dir_all(disabled_shader.parent().unwrap()).unwrap();
+        std::fs::write(&disabled_shader, b"disabled shader").unwrap();
         let source = db
             .create_instance(CreateInstanceInput {
                 name: "Source".to_string(),
@@ -3176,14 +3569,125 @@ mod tests {
                 mc_version: Some("1.20.1".to_string()),
             })
             .expect("source instance should be created");
+        db.update_instance(UpdateInstanceInput {
+            id: source.id.clone(),
+            name: None,
+            game_dir: None,
+            loader: None,
+            mc_version: None,
+            resource_packs_path: None,
+            shader_packs_path: Some(Some(external_shaders.to_string_lossy().into_owned())),
+            data_packs_path: None,
+            config_path: Some(Some(external_config.to_string_lossy().into_owned())),
+        })
+        .unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO mods (id, instance_id, file_name, file_path, installed_at, enabled)
+                 VALUES ('original-mod', ?1, 'example.jar', ?2, 'now', 1)",
+                params![
+                    source.id,
+                    source_dir.join("mods/example.jar").to_string_lossy()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO pack_items (id, instance_id, pack_type, file_name, file_path)
+                 VALUES ('original-pack', ?1, 'resourcePack', 'textures.zip', ?2)",
+                params![
+                    source.id,
+                    source_dir
+                        .join("resourcepacks/textures.zip")
+                        .to_string_lossy()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO pack_items (id, instance_id, pack_type, file_name, file_path)
+                 VALUES ('original-shader', ?1, 'shaderPack', 'external.zip', ?2)",
+                params![
+                    source.id,
+                    external_shaders.join("external.zip").to_string_lossy()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO pack_items (id, instance_id, pack_type, file_name, file_path, enabled)
+                 VALUES ('disabled-shader', ?1, 'shaderPack', 'disabled.zip', ?2, 0)",
+                params![source.id, disabled_shader.to_string_lossy()],
+            ).unwrap();
+        }
 
+        let mut progress = Vec::new();
         let duplicate = db
-            .duplicate_instance(&source.id, "Source (Copy)", &target_dir.to_string_lossy())
+            .duplicate_instance(
+                &source.id,
+                "Source (Copy)",
+                &target_dir.to_string_lossy(),
+                |processed, total, file| {
+                    progress.push((processed, total, file.to_string()));
+                },
+            )
             .expect("instance should be duplicated");
 
         assert_eq!(duplicate.name, "Source (Copy)");
+        assert_eq!(
+            progress.first().map(|entry| (entry.0, entry.1)),
+            Some((0, 8))
+        );
+        assert_eq!(
+            progress.last().map(|entry| (entry.0, entry.1)),
+            Some((8, 8))
+        );
         assert_eq!(duplicate.game_dir, target_dir.to_string_lossy());
-        assert_eq!(std::fs::read(target_dir.join("mods").join("example.jar")).unwrap(), b"mod content");
+        assert_eq!(duplicate.mod_count, 1);
+        assert_eq!(
+            std::fs::read(target_dir.join("mods").join("example.jar")).unwrap(),
+            b"mod content"
+        );
+        for (folder, file) in [
+            ("saves", "world.dat"),
+            ("resourcepacks", "textures.zip"),
+            ("shaderpacks", "shaders.zip"),
+            ("datapacks", "data.zip"),
+        ] {
+            assert!(target_dir.join(folder).join(file).exists());
+        }
+        assert_eq!(
+            std::fs::read(target_dir.join("config/example.toml")).unwrap(),
+            b"setting=true"
+        );
+        assert_eq!(
+            std::fs::read(target_dir.join("shaderpacks/external.zip")).unwrap(),
+            b"shader content"
+        );
+        assert_eq!(std::fs::read(target_dir.join(".modly-disabled-packs").join("shaderpacks").join("disabled.zip")).unwrap(), b"disabled shader");
+        assert_eq!(duplicate.resolved_config_path(), target_dir.join("config"));
+        assert_eq!(
+            duplicate.resolved_pack_path(PackType::ShaderPack),
+            target_dir.join("shaderpacks")
+        );
+        assert_eq!(
+            db.list_mods(&duplicate.id).unwrap()[0].file_path,
+            target_dir.join("mods/example.jar").to_string_lossy()
+        );
+        assert_eq!(
+            db.list_pack_items(&duplicate.id, PackType::ResourcePack)
+                .unwrap()[0]
+                .file_path,
+            target_dir
+                .join("resourcepacks/textures.zip")
+                .to_string_lossy()
+        );
+        assert_eq!(
+            db.list_pack_items(&duplicate.id, PackType::ShaderPack)
+                .unwrap().iter().find(|item| item.file_name == "external.zip").unwrap().file_path,
+            target_dir.join("shaderpacks").join("external.zip").to_string_lossy()
+        );
+        let copied_disabled = db.list_pack_items(&duplicate.id, PackType::ShaderPack).unwrap().into_iter().find(|item| item.file_name == "disabled.zip").unwrap();
+        assert!(!copied_disabled.enabled);
+        assert_eq!(copied_disabled.file_path, target_dir.join(".modly-disabled-packs").join("shaderpacks").join("disabled.zip").to_string_lossy());
         std::fs::remove_dir_all(&root).expect("test files should be removed");
     }
 

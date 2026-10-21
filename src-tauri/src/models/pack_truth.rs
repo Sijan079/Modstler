@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::category::InstanceCategory;
 use super::mod_metadata::{ModMetadata, ModSide, UpdateModRelationshipInput};
@@ -9,6 +10,14 @@ pub struct PackTruth {
     pub instance_id: String,
     pub mods: Vec<ObservedMod>,
     pub relationships: Vec<DeclaredRelationship>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedPackHealthCheck {
+    pub instance_id: String,
+    pub checked_at: String,
+    pub result: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +90,7 @@ pub enum RelationshipResolution {
 pub struct PackArchiveIssue {
     pub file_path: String,
     pub message: String,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -26,6 +26,7 @@ import { Skeleton, TableSkeleton } from "@/components/ui/skeleton";
 import { ModFilters } from "@/components/mods/ModFilters";
 import { useCategories } from "@/hooks/useCategories";
 import { useInstances } from "@/hooks/useInstances";
+import { useSessionPageState } from "@/hooks/useSessionPageState";
 import {
   useDeleteModSuggestion,
   useModrinthProjectDetails,
@@ -120,8 +121,8 @@ export function ModSuggestionsPage() {
   const suggestionVersions = useSuggestionVersions();
   const [changeRequests, setChangeRequests] = useState<ChangeRequest[]>([]);
 
-  const [search, setSearch] = useState("");
-  const [filters, setFilters] = useState<ModListFilters>(defaultFilters);
+  const [search, setSearch] = useSessionPageState("suggestions.search", "");
+  const [filters, setFilters] = useSessionPageState<ModListFilters>("suggestions.filters", defaultFilters);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState(emptyDraft);
   const [editorOpen, setEditorOpen] = useState(false);

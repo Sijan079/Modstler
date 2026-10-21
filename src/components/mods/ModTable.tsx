@@ -9,6 +9,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { ModFile } from "@/lib/types";
 import { formatLoader } from "@/lib/utils";
 import { categoryPillStyle } from "@/lib/category-color";
+import { readTableColumnWidths, saveTableColumnWidths } from "@/lib/table-column-widths";
 
 const RESIZABLE_COLUMNS = [
   { label: "Name", width: "w-[40%]" },
@@ -19,6 +20,7 @@ const RESIZABLE_COLUMNS = [
   { label: "Link", width: "w-[10%]" },
 ];
 const MIN_COLUMN_WIDTHS = [48, 160, 90, 120, 85, 75, 75, 120];
+const COLUMN_WIDTHS_KEY = "modly:table-widths:mods:v1";
 
 function resizeColumns(widths: number[], index: number, delta: number): number[] {
   const next = [...widths];
@@ -81,16 +83,19 @@ export function ModTable({
 }: ModTableProps) {
   const tableRef = useRef<HTMLTableElement>(null);
   const resizeDrag = useRef<{ index: number; startX: number; widths: number[] } | null>(null);
-  const [columnWidths, setColumnWidths] = useState<number[] | null>(null);
+  const lastWidths = useRef<number[] | null>(null);
+  const [columnWidths, setColumnWidths] = useState<number[] | null>(() => readTableColumnWidths(COLUMN_WIDTHS_KEY, MIN_COLUMN_WIDTHS.length));
   const measuredWidths = () => Array.from(tableRef.current?.querySelectorAll("thead th") ?? [], (header) => header.getBoundingClientRect().width);
   const applyResize = (widths: number[], index: number, delta: number) => {
     const next = resizeColumns(widths, index, delta);
     const total = next.reduce((sum, width) => sum + width, 0);
-    setColumnWidths(next.map((width) => width / total * 100));
+    lastWidths.current = next.map((width) => width / total * 100);
+    setColumnWidths(lastWidths.current);
   };
   const startResize = (index: number, event: PointerEvent<HTMLButtonElement>) => {
     const widths = measuredWidths();
     if (widths.length !== MIN_COLUMN_WIDTHS.length) return;
+    lastWidths.current = null;
     resizeDrag.current = { index, startX: event.clientX, widths };
     event.currentTarget.setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -100,6 +105,7 @@ export function ModTable({
     if (drag) applyResize(drag.widths, drag.index, event.clientX - drag.startX);
   };
   const stopResize = (event: PointerEvent<HTMLButtonElement>) => {
+    saveTableColumnWidths(COLUMN_WIDTHS_KEY, lastWidths.current);
     resizeDrag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
@@ -109,6 +115,7 @@ export function ModTable({
     if (widths.length !== MIN_COLUMN_WIDTHS.length) return;
     event.preventDefault();
     applyResize(widths, index, event.key === "ArrowRight" ? 16 : -16);
+    saveTableColumnWidths(COLUMN_WIDTHS_KEY, lastWidths.current);
   };
   const selectedVisibleCount = mods.filter((mod) => selectedModIds.includes(mod.id)).length;
   const selectionState =

@@ -58,12 +58,27 @@ body {
   background: var(--color-card);
 }
 
+.mod-update-paused {
+  border: 2px solid var(--color-primary);
+  background: var(--color-card);
+}
+
 @keyframes mod-update-orbit {
   to { transform: rotate(360deg); }
 }
 
+.worker-toast-exit {
+  animation: worker-toast-exit 240ms ease-in forwards;
+  pointer-events: none;
+}
+
+@keyframes worker-toast-exit {
+  to { transform: translateX(calc(100% + 2rem)); opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mod-update-orbit::before { animation: none; }
+  .worker-toast-exit { animation: none; }
 }
 
 @keyframes dropdown-enter {

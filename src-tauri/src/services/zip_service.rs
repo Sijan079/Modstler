@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
@@ -34,36 +34,6 @@ pub fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
             std::io::copy(&mut file, &mut outfile)?;
         }
     }
-    Ok(())
-}
-
-pub fn create_zip(source_dir: &Path, output_path: &Path) -> Result<()> {
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file = File::create(output_path)?;
-    let mut zip = ZipWriter::new(file);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
-    for entry in WalkDir::new(source_dir).into_iter().filter_map(|e| e.ok()) {
-        let path = entry.path();
-        let name = path
-            .strip_prefix(source_dir)
-            .context("Invalid path prefix")?;
-        let name_str = name.to_string_lossy().replace('\\', "/");
-
-        if path.is_dir() {
-            if !name_str.is_empty() {
-                zip.add_directory(format!("{name_str}/"), options)?;
-            }
-        } else if path.is_file() {
-            zip.start_file(name_str, options)?;
-            let mut f = File::open(path)?;
-            std::io::copy(&mut f, &mut zip)?;
-        }
-    }
-
-    zip.finish()?;
     Ok(())
 }
 
@@ -723,6 +693,32 @@ mod tests {
             .any(|entry| entry.starts_with("shaderpacks/")));
         assert!(!entries.iter().any(|entry| entry.starts_with("datapacks/")));
         assert!(entries.contains(&"modly-instance.json".to_string()));
+    }
+
+    #[test]
+    fn export_packs_only_keeps_pack_types_in_separate_folders() {
+        let root = test_dir();
+        let instance = sample_instance(&root);
+        let archive_path = root.join("packs-only.zip");
+        let options = InstanceExportOptions {
+            include_mods: false,
+            include_configs: false,
+            include_resource_packs: true,
+            include_shader_packs: true,
+            include_datapacks: true,
+            include_manifest: false,
+        };
+        let manifest = sample_manifest(&instance, &options);
+
+        create_instance_export_zip(&instance, &archive_path, &[], &options, &manifest)
+            .expect("pack export should succeed");
+
+        let entries = read_archive_entries(&archive_path);
+        for entry in ["resourcepacks/fancy.zip", "shaderpacks/shader-a.zip", "datapacks/datapack-a.zip"] {
+            assert!(entries.contains(&entry.to_string()));
+        }
+        assert!(!entries.iter().any(|entry| entry.starts_with("mods/") || entry.starts_with("config/")));
+        assert!(!entries.contains(&"modly-instance.json".to_string()));
     }
 
     #[test]

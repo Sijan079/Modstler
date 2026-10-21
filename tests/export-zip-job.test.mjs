@@ -13,7 +13,7 @@ function createJob(api) {
   const source = readFileSync(new URL("../src/store/export-zip-job.ts", import.meta.url), "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
-  const modules = { zustand: { create }, "@/lib/api": { api } };
+  const modules = { zustand: { create }, "@/lib/api": { api }, "@/store/worker-scheduler": { routeWorker: ({ start }) => start(), workerResources: () => [] } };
   runInNewContext(code, { exports, require: (id) => modules[id] });
   const invalidated = [];
   const queryClient = { invalidateQueries: async ({ queryKey }) => { invalidated.push(queryKey[0]); } };

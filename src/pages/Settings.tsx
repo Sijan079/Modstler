@@ -5,9 +5,9 @@ import {
   FileArchive,
   FolderOpen,
   History,
+  Heart,
   Save,
   SearchCheck,
-  ShieldCheck,
   Tags,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -121,35 +121,16 @@ export function SettingsPage() {
         </SettingsSection>
 
         <SettingsSection
-          icon={ShieldCheck}
-          title="Audit & Health"
-          description="Audit behavior."
+          icon={Heart}
+          title="Pack Health"
+          description="Check behavior."
         >
           <ToggleRow
-            label="Audit after scans"
-            detail="Run audit after scans."
+            label="Refresh after scans"
+            detail="Run Pack Health after scans."
             checked={form.autoAuditAfterScan}
             onCheckedChange={(checked) => updateForm("autoAuditAfterScan", checked)}
           />
-          <Separator />
-          <div className="space-y-2">
-            <Label>Mark audits stale after</Label>
-            <div className="flex items-center gap-2">
-              <Input
-                className="max-w-28"
-                min={1}
-                type="number"
-                value={form.auditStaleDays}
-                onChange={(event) =>
-                  updateForm(
-                    "auditStaleDays",
-                    Math.max(1, parseInt(event.target.value, 10) || 7)
-                  )
-                }
-              />
-              <span className="text-sm text-[var(--color-muted-foreground)]">days</span>
-            </div>
-          </div>
         </SettingsSection>
 
         <SettingsSection
@@ -185,13 +166,6 @@ export function SettingsPage() {
             onCheckedChange={(checked) =>
               updateForm("includeDisabledModsInExports", checked)
             }
-          />
-          <Separator />
-          <ToggleRow
-            label="Include audit status in exports"
-            detail="Include audit status."
-            checked={form.includeAuditInExports}
-            onCheckedChange={(checked) => updateForm("includeAuditInExports", checked)}
           />
         </SettingsSection>
 

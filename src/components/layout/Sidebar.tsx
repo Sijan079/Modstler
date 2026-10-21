@@ -85,7 +85,7 @@ export function Sidebar() {
                       {isActive && <span className="absolute inset-y-2 left-0 w-0.5 rounded-r bg-[var(--color-primary)]" />}
                       <Icon className={cn("h-4 w-4 shrink-0", isActive ? "text-[var(--color-primary)]" : "text-[var(--color-muted-foreground)] group-hover:text-[var(--color-secondary-foreground)]")} />
                       <span className="truncate">{label}</span>
-                      {to !== "/mods" && to !== "/dependencies" && to !== "/updates" && to !== "/configs" && <span className="ml-auto rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-[var(--color-muted-foreground)]">DEV</span>}
+                      {to !== "/instances" && to !== "/mods" && to !== "/dependencies" && to !== "/updates" && to !== "/configs" && to !== "/resource-packs" && <span className="ml-auto rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-[var(--color-muted-foreground)]">DEV</span>}
                     </>
                   )}
                 </NavLink>

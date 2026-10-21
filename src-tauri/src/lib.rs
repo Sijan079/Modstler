@@ -10,7 +10,7 @@ use commands::categories::{
     create_category, delete_category, list_categories, update_category_color,
 };
 use commands::change_plan::{
-    apply_bulk_mod_removals, apply_mod_change, cancel_bulk_mod_removals, discard_mod_change_plan,
+    apply_bulk_mod_removals, apply_mod_change, cancel_bulk_mod_removals, pause_bulk_mod_removals, resume_bulk_mod_removals, discard_mod_change_plan,
     discard_prefetched_mod_update, list_mod_change_backups, prefetch_mod_update,
     preview_bulk_mod_removals, preview_mod_change, restore_mod_change,
 };
@@ -27,13 +27,14 @@ use commands::instances::{
 use commands::mods::{
     bulk_update_mod_metadata, cancel_mod_integrity_audit, cancel_mod_scan, check_mod_integrity,
     delete_mod_suggestion, export_mod_list_html, get_latest_mod_integrity_audit,
-    get_mod_truth_relationships, get_pack_health_integrity, get_pack_truth,
+    get_latest_pack_health_check, get_mod_truth_relationships, get_pack_health_integrity, get_pack_truth,
     list_instance_relationship_graph, list_mod_relationships, list_mod_suggestions, list_mods,
-    parse_mod_metadata, rescan_instance_relationships, reset_mod_metadata, scan_instance_mods, set_mod_deletion_mark,
+    parse_mod_metadata, rescan_instance_relationships, reset_mod_metadata, save_pack_health_check, scan_instance_mods, set_mod_deletion_mark,
     set_mod_enabled, set_mod_relationship_excluded, set_mod_relationships, toggle_mod_enabled, update_mod_metadata, upsert_mod_suggestion,
 };
 use commands::packs::{
-    list_pack_items, scan_pack_items, toggle_pack_item_enabled, update_pack_item_metadata,
+    copy_pack_item, delete_pack_item, import_pack_files, list_pack_items, scan_pack_items,
+    set_pack_item_enabled, toggle_pack_item_enabled, update_pack_item_metadata,
 };
 use commands::scan::{get_default_minecraft_path, scan_default_minecraft, scan_minecraft_path};
 use commands::scout::{
@@ -92,6 +93,8 @@ pub fn run() {
             apply_mod_change,
             apply_bulk_mod_removals,
             cancel_bulk_mod_removals,
+            pause_bulk_mod_removals,
+            resume_bulk_mod_removals,
             discard_mod_change_plan,
             prefetch_mod_update,
             discard_prefetched_mod_update,
@@ -132,6 +135,8 @@ pub fn run() {
             set_mod_deletion_mark,
             get_pack_truth,
             get_pack_health_integrity,
+            get_latest_pack_health_check,
+            save_pack_health_check,
             get_mod_truth_relationships,
             check_mod_integrity,
             get_latest_mod_integrity_audit,
@@ -151,6 +156,10 @@ pub fn run() {
             export_mod_list_html,
             list_pack_items,
             scan_pack_items,
+            import_pack_files,
+            copy_pack_item,
+            delete_pack_item,
+            set_pack_item_enabled,
             toggle_pack_item_enabled,
             update_pack_item_metadata,
             open_in_explorer,

@@ -19,6 +19,7 @@ interface ThemedSelectProps {
   disabled?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  portalContainer?: HTMLElement;
   className?: string;
   appearance?: "default" | "heading";
   "aria-label"?: string;
@@ -35,6 +36,7 @@ export function ThemedSelect({
   disabled = false,
   open,
   onOpenChange,
+  portalContainer,
   className,
   appearance = "default",
   "aria-label": ariaLabel,
@@ -61,7 +63,7 @@ export function ThemedSelect({
           <ChevronDown className={cn("shrink-0 text-[var(--color-muted-foreground)] transition-transform motion-reduce:transition-none group-data-[state=open]:rotate-180", appearance === "heading" ? "h-5 w-5" : "h-3.5 w-3.5")} />
         </button>
       </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
+      <DropdownMenu.Portal container={portalContainer}>
         <DropdownMenu.Content
           align="start"
           sideOffset={6}

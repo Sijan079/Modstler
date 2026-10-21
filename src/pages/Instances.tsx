@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, Loader2, Menu, Plus, Import, XCircle } from "lucide-react";
+import { FolderOpen, Info, Loader2, Menu, Plus, Import, XCircle } from "lucide-react";
 import { PageShell } from "@/components/layout/PageShell";
 import { PageSearchBar } from "@/components/layout/PageSearchBar";
 import { PageToolbar } from "@/components/layout/PageToolbar";
@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -25,8 +26,9 @@ import {
 } from "@/hooks/useInstances";
 import { useCategories } from "@/hooks/useCategories";
 import { useMods } from "@/hooks/useMods";
+import { useSessionPageState } from "@/hooks/useSessionPageState";
 import { useAppStore, filterInstances } from "@/store/app";
-import { startModAuditJob } from "@/store/mod-audit-job";
+import { startPackHealthJob } from "@/store/pack-health-job";
 import { useConfigsStore } from "@/store/configsStore";
 import { startInstanceLoadJob, useInstanceLoadJob } from "@/store/instance-load-job";
 import { startDeleteInstanceJob, startDuplicateInstanceJob, useInstanceFileJob } from "@/store/instance-file-job";
@@ -62,9 +64,9 @@ export function InstancesPage() {
   const createMutation = useCreateInstance();
   const { selectedInstanceId, setSelectedInstance } = useAppStore();
   const setConfigTree = useConfigsStore((state) => state.setConfigTree);
-  const [instanceSearch, setInstanceSearch] = useState("");
-  const [loaderFilter, setLoaderFilter] = useState<LoaderType | "all">("all");
-  const [versionFilter, setVersionFilter] = useState("");
+  const [instanceSearch, setInstanceSearch] = useSessionPageState("instances.search", "");
+  const [loaderFilter, setLoaderFilter] = useSessionPageState<LoaderType | "all">("instances.loader", "all");
+  const [versionFilter, setVersionFilter] = useSessionPageState("instances.version", "");
   const [showCreate, setShowCreate] = useState(false);
   const [editingInstance, setEditingInstance] = useState<Instance | null>(null);
   const [pendingExportInstance, setPendingExportInstance] = useState<Instance | null>(null);
@@ -161,9 +163,6 @@ export function InstancesPage() {
       queryClient.invalidateQueries({ queryKey: ["instance", instance.id] }),
       queryClient.invalidateQueries({ queryKey: ["mods", instance.id] }),
       queryClient.invalidateQueries({
-        queryKey: ["mod-integrity-audit", instance.id],
-      }),
-      queryClient.invalidateQueries({
         queryKey: ["packs", instance.id, "resourcePack"],
       }),
       queryClient.invalidateQueries({
@@ -192,7 +191,7 @@ export function InstancesPage() {
     ]);
 
     if (auditAfterScan && modsResult.status === "fulfilled") {
-      startModAuditJob(instance.id, queryClient);
+      startPackHealthJob(instance, queryClient);
     }
 
     if (failures.length > 0) {
@@ -478,7 +477,7 @@ export function InstancesPage() {
       )}
       <ConfirmDialog
         open={pendingDeleteInstance !== null}
-        title="Delete instance"
+        title="Delete Instance"
         description={`Type "${pendingDeleteInstance?.name ?? ""}" to confirm deletion.`}
         confirmLabel={deleteInstanceFiles ? "Delete Instance and Files" : "Delete Instance"}
         onConfirm={() => {
@@ -498,9 +497,6 @@ export function InstancesPage() {
         }
       >
         <div className="space-y-4">
-          <p className="text-sm text-[var(--color-muted-foreground)]">
-            This removes the instance from the app.
-          </p>
           <div className="space-y-2">
             <Label htmlFor="delete-instance-name">Instance name</Label>
             <Input
@@ -511,20 +507,17 @@ export function InstancesPage() {
               autoFocus
             />
           </div>
-          <label className="flex items-start gap-3 rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/40 px-3 py-3 text-sm">
-            <input
-              type="checkbox"
-              className="mt-0.5 h-4 w-4 rounded border border-[var(--color-input)] bg-[var(--color-card)]"
-              checked={deleteInstanceFiles}
-              onChange={(event) => setDeleteInstanceFiles(event.target.checked)}
-            />
-            <span className="text-[var(--color-muted-foreground)]">
-              Also delete the instance files from disk at
-              <span className="mt-1 block break-all text-[var(--color-foreground)]">
-                {pendingDeleteInstance?.gameDir ?? ""}
-              </span>
-            </span>
-          </label>
+          <div className="flex min-h-11 items-center gap-1">
+            <SelectionCheckbox state={deleteInstanceFiles ? "checked" : "empty"} onClick={() => setDeleteInstanceFiles((value) => !value)} aria-label="Include Instance files?" />
+            <button type="button" onClick={() => setDeleteInstanceFiles((value) => !value)} className="flex min-h-11 items-center text-left text-sm text-[var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]">
+              Include Instance files?
+            </button>
+            <Tooltip content="Deletes the instance's game folder, including any mods, configs, worlds, resource packs, shader packs, and datapacks stored there. Custom folders outside it are kept.">
+              <button type="button" className="inline-flex h-10 w-10 items-center justify-center text-[var(--color-muted-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" aria-label="Instance files are files in the game folder, such as mods, configs, worlds, resource packs, shader packs, and datapacks. Custom folders outside it are kept.">
+                <Info aria-hidden="true" className="h-4 w-4" />
+              </button>
+            </Tooltip>
+          </div>
         </div>
       </ConfirmDialog>
       <ExportZipDialog

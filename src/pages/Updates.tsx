@@ -34,6 +34,7 @@ import { TableSkeleton } from "@/components/ui/skeleton";
 import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
 import { useInstances } from "@/hooks/useInstances";
 import { useMods } from "@/hooks/useMods";
+import { useSessionPageState } from "@/hooks/useSessionPageState";
 import { ChangePlanDialog } from "@/components/mods/ChangePlanDialog";
 import {
   useConfirmUpdateMatch,
@@ -44,6 +45,7 @@ import { useModUpdateJob } from "@/store/mod-update-job";
 import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { startUpdateCheckJob, useUpdateCheckJob } from "@/store/update-check-job";
 import { normalizeSourceUrl } from "@/lib/mod-source-url";
+import { readTableColumnWidths, saveTableColumnWidths } from "@/lib/table-column-widths";
 import type {
   ModFile,
   UpdateCandidate,
@@ -58,6 +60,7 @@ type UpdateSort = "priority" | "name" | "latest";
 const updatesPageSize = 25;
 const statusPriority: Record<UpdateStatus, number> = { updateAvailable: 0, error: 1, upToDate: 2, unknown: 3 };
 const minimumColumnWidths = [48, 180, 115, 120, 70, 60];
+const columnWidthsKey = "modly:table-widths:updates:v1";
 const updateColumns = [
   { label: "Content", width: "w-[40%]" },
   { label: "Version", width: "w-[18%]" },
@@ -107,9 +110,9 @@ export function UpdatesPage() {
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [lastCheckedInstanceId, setLastCheckedInstanceId] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [sort, setSort] = useState<UpdateSort>("priority");
+  const [search, setSearch] = useSessionPageState("updates.search", "");
+  const [statusFilter, setStatusFilter] = useSessionPageState<StatusFilter>("updates.status", "all");
+  const [sort, setSort] = useSessionPageState<UpdateSort>("updates.sort", "priority");
   const [page, setPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeRow, setActiveRow] = useState<UpdateRow | null>(null);
@@ -461,16 +464,19 @@ function UpdatesTable({
 }) {
   const tableRef = useRef<HTMLTableElement>(null);
   const resizeDrag = useRef<{ index: number; startX: number; widths: number[] } | null>(null);
-  const [columnWidths, setColumnWidths] = useState<number[] | null>(null);
+  const lastWidths = useRef<number[] | null>(null);
+  const [columnWidths, setColumnWidths] = useState<number[] | null>(() => readTableColumnWidths(columnWidthsKey, minimumColumnWidths.length));
   const measuredWidths = () => Array.from(tableRef.current?.querySelectorAll("thead th") ?? [], (header) => header.getBoundingClientRect().width);
   const applyResize = (widths: number[], index: number, delta: number) => {
     const next = resizeUpdateColumns(widths, index, delta);
     const total = next.reduce((sum, width) => sum + width, 0);
-    setColumnWidths(next.map((width) => width / total * 100));
+    lastWidths.current = next.map((width) => width / total * 100);
+    setColumnWidths(lastWidths.current);
   };
   const startResize = (index: number, event: PointerEvent<HTMLButtonElement>) => {
     const widths = measuredWidths();
     if (widths.length !== minimumColumnWidths.length) return;
+    lastWidths.current = null;
     resizeDrag.current = { index, startX: event.clientX, widths };
     event.currentTarget.setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -480,6 +486,7 @@ function UpdatesTable({
     if (drag) applyResize(drag.widths, drag.index, event.clientX - drag.startX);
   };
   const stopResize = (event: PointerEvent<HTMLButtonElement>) => {
+    saveTableColumnWidths(columnWidthsKey, lastWidths.current);
     resizeDrag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
@@ -489,6 +496,7 @@ function UpdatesTable({
     if (widths.length !== minimumColumnWidths.length) return;
     event.preventDefault();
     applyResize(widths, index, event.key === "ArrowRight" ? 16 : -16);
+    saveTableColumnWidths(columnWidthsKey, lastWidths.current);
   };
   const selectableRows = rows.filter(canReplaceArtifact);
   const selectedVisibleCount = selectableRows.filter((row) => selectedIds.has(row.itemId)).length;
