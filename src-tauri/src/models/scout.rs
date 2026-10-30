@@ -39,6 +39,8 @@ pub struct ScoutAnalysis {
     pub provider_fetches: usize,
     #[serde(default)]
     pub provider_warning: Option<String>,
+    #[serde(default)]
+    pub profile_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +67,32 @@ pub struct ScoutProviderMetadata {
     pub title: String,
     pub categories: Vec<String>,
     pub project_url: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoutPackProfile {
+    pub target_id: String,
+    pub description: String,
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub goals: Vec<String>,
+    pub source_count: usize,
+    pub edited: bool,
+    pub updated_at: String,
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::ScoutPackProfile;
+
+    #[test]
+    fn old_profiles_load_without_goals() {
+        let profile: ScoutPackProfile = serde_json::from_str(r#"{"targetId":"one","description":"Pack","genres":[],"sourceCount":0,"edited":true,"updatedAt":"today"}"#).unwrap();
+        assert!(profile.goals.is_empty());
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,6 +141,10 @@ pub struct CandidateMod {
 #[serde(rename_all = "camelCase")]
 pub struct CandidateSearchResult {
     pub query: String,
+    #[serde(default)]
+    pub search_queries: Vec<String>,
+    #[serde(default)]
+    pub search_warning: Option<String>,
     pub minecraft_version: String,
     pub loader: LoaderKind,
     pub fetched_at: String,

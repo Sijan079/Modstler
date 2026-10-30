@@ -39,9 +39,9 @@ use commands::packs::{
 use commands::scan::{get_default_minecraft_path, scan_default_minecraft, scan_minecraft_path};
 use commands::scout::{
     analyze_scout_target, create_scout_instance_target, create_scout_target,
-    discover_scout_candidates, get_latest_scout_analysis, get_scout_recommendations,
+    cancel_scout_recommendations, discover_scout_candidates, get_latest_scout_analysis, get_scout_pack_profile, get_scout_recommendations,
     list_scout_recommendation_decisions, list_scout_targets, search_scout_candidates,
-    set_scout_recommendation_decision,
+    pause_scout_recommendations, resume_scout_recommendations, set_scout_recommendation_decision, save_scout_pack_profile, generate_scout_pack_profile,
 };
 use commands::settings::{get_settings, save_settings};
 use commands::updates::{
@@ -110,8 +110,14 @@ pub fn run() {
             create_scout_instance_target,
             analyze_scout_target,
             get_latest_scout_analysis,
+            get_scout_pack_profile,
+            save_scout_pack_profile,
+            generate_scout_pack_profile,
             get_scout_recommendations,
             discover_scout_candidates,
+            cancel_scout_recommendations,
+            pause_scout_recommendations,
+            resume_scout_recommendations,
             search_scout_candidates,
             list_instances,
             get_instance,

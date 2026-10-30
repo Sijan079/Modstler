@@ -66,7 +66,7 @@ export function assessRecommendation(
     } else if (!installed) {
       missing.push(label);
     } else if (dependency.versionId && installed.metadata.installedModrinthVersionId !== dependency.versionId) {
-      uncertain.push(`${installed.metadata.name}: exact required version cannot be confirmed locally`);
+      uncertain.push(`${installed.metadata.name} version unverified`);
     }
   }
   const dependencies: EvidenceDimension = !version

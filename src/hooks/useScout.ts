@@ -13,6 +13,34 @@ export function useScoutAnalysis(targetId: string | null) {
   });
 }
 
+export function useScoutPackProfile(targetId: string | null) {
+  return useQuery({ queryKey: ["scout-profile", targetId], queryFn: () => targetId ? api.scout.profile(targetId) : null, enabled: !!targetId });
+}
+
+export function useSaveScoutPackProfile() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ targetId, description, genres, goals }: { targetId: string; description: string; genres: string[]; goals: string[] }) => api.scout.saveProfile(targetId, description, genres, goals),
+    onSuccess: (profile) => {
+      queryClient.setQueryData(["scout-profile", profile.targetId], profile);
+      queryClient.removeQueries({ queryKey: ["scout-recommendations", profile.targetId] });
+      queryClient.invalidateQueries({ queryKey: ["scout-analysis", profile.targetId] });
+    },
+  });
+}
+
+export function useGenerateScoutPackProfile() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: api.scout.generateProfile,
+    onSuccess: (profile) => {
+      queryClient.setQueryData(["scout-profile", profile.targetId], profile);
+      queryClient.removeQueries({ queryKey: ["scout-recommendations", profile.targetId] });
+      queryClient.invalidateQueries({ queryKey: ["scout-analysis", profile.targetId] });
+    },
+  });
+}
+
 export function useScoutRecommendations(targetId: string | null) {
   return useQuery({
     queryKey: ["scout-recommendations", targetId],
@@ -34,25 +62,6 @@ export function useCreateScoutInstanceTarget() {
   return useMutation({
     mutationFn: api.scout.createInstanceTarget,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["scout-targets"] }),
-  });
-}
-
-export function useAnalyzeScoutTarget() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: api.scout.analyze,
-    onSuccess: (analysis) => {
-      queryClient.setQueryData(["scout-analysis", analysis.targetId], analysis);
-      queryClient.invalidateQueries({ queryKey: ["scout-recommendations", analysis.targetId] });
-    },
-  });
-}
-
-export function useDiscoverScoutCandidates() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: api.scout.discoverCandidates,
-    onSuccess: (result, targetId) => queryClient.setQueryData(["scout-recommendations", targetId], result),
   });
 }
 

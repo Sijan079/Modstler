@@ -108,7 +108,7 @@ function createInstallState(
   };
 }
 
-export function ModSuggestionsPage() {
+export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { data: instances = [] } = useInstances();
   const { selectedInstanceId, setSelectedInstance } = useAppStore();
   const instanceId = selectedInstanceId ?? instances[0]?.id ?? null;
@@ -430,7 +430,12 @@ export function ModSuggestionsPage() {
 
   return (
     <div className="flex flex-col gap-5">
-      <PageShell
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h2 className="font-semibold">Saved suggestions</h2><p className="text-sm text-[var(--color-muted-foreground)]">Review, edit, and install ideas for {selectedInstance?.name ?? "this instance"}.</p></div>
+          <Button onClick={openNewSuggestionModal} disabled={!instanceId}><Plus className="h-4 w-4" />Add Suggestion</Button>
+        </div>
+      ) : <PageShell
         title="Saved suggestions"
         description={`Review additions before installation - ${filteredSuggestions.length} of ${suggestions.length} shown${matchedSuggestionCount > 0 ? ` · ${matchedSuggestionCount} already installed` : ""}`}
         controls={
@@ -449,7 +454,7 @@ export function ModSuggestionsPage() {
             </Button>
           </>
         }
-      />
+      />}
 
       <PageToolbar
         search={

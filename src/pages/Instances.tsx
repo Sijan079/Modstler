@@ -8,6 +8,7 @@ import { PageSearchBar } from "@/components/layout/PageSearchBar";
 import { PageToolbar } from "@/components/layout/PageToolbar";
 import { ExportZipDialog } from "@/components/instances/ExportZipDialog";
 import { InstanceCard } from "@/components/instances/InstanceCard";
+import { InstancePackProfile } from "@/components/instances/InstancePackProfile";
 import { InstanceEditDialog } from "@/components/instances/InstanceEditDialog";
 import { InstanceFilters } from "@/components/instances/InstanceFilters";
 import { Button } from "@/components/ui/button";
@@ -96,6 +97,7 @@ export function InstancesPage() {
     ),
     [instances, instanceSearch, loaderFilter, versionFilter]
   );
+  const selectedInstance = instances.find((instance) => instance.id === selectedInstanceId) ?? null;
 
   const updateMutation = useMutation({
     mutationFn: (input: UpdateInstanceInput) => api.instances.update(input),
@@ -475,6 +477,7 @@ export function InstancesPage() {
           ))}
         </div>
       )}
+      {selectedInstance && <InstancePackProfile instanceId={selectedInstance.id} instanceName={selectedInstance.name} />}
       <ConfirmDialog
         open={pendingDeleteInstance !== null}
         title="Delete Instance"

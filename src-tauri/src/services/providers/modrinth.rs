@@ -58,6 +58,10 @@ struct ProjectResponse {
     slug: String,
     title: String,
     #[serde(default)]
+    description: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
     categories: Vec<String>,
     #[serde(default)]
     additional_categories: Vec<String>,
@@ -207,6 +211,7 @@ impl ModrinthProvider {
                                 .chain(&project.additional_categories),
                         ),
                         project_url: format!("https://modrinth.com/mod/{}", project.slug),
+                        description: format!("{} {}", project.description, project.body.chars().take(2000).collect::<String>()),
                     },
                 ))
             })

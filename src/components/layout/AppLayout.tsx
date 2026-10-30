@@ -12,6 +12,7 @@ import { InstanceLoadToast } from "@/components/instances/InstanceLoadToast";
 import { InstanceFileToast } from "@/components/instances/InstanceFileToast";
 import { ExportZipToast } from "@/components/instances/ExportZipToast";
 import { WaitingWorkersToast } from "@/components/workers/WaitingWorkersToast";
+import { RecommendModsToast } from "@/components/scout/RecommendModsToast";
 
 export function AppLayout() {
   const { pathname } = useLocation();
@@ -26,6 +27,7 @@ export function AppLayout() {
         <ModDeletionToast />
         <ModScanToast />
         <PackHealthToast />
+        <RecommendModsToast />
         <PackWorkerToast />
         <RelationshipRebuildToast />
         <UpdateCheckToast />

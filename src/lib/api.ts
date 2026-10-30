@@ -48,8 +48,10 @@ import type {
   ModrinthProjectDetails,
   ModrinthProjectSummary,
   ScoutAnalysis,
+  ScoutPackProfile,
   ScoutTarget,
   CandidateSearchResult,
+  Recommendation,
   ScoutRecommendationDecision,
 } from "./types";
 
@@ -83,13 +85,18 @@ export const api = {
       invoke<ScoutTarget>("create_scout_target", { input: { path, name: name ?? null } }),
     createInstanceTarget: (instanceId: string) =>
       invoke<ScoutTarget>("create_scout_instance_target", { instanceId }),
-    analyze: (targetId: string) => invoke<ScoutAnalysis>("analyze_scout_target", { targetId }),
     latestAnalysis: (targetId: string) =>
       invoke<ScoutAnalysis | null>("get_latest_scout_analysis", { targetId }),
+    profile: (targetId: string) => invoke<ScoutPackProfile | null>("get_scout_pack_profile", { targetId }),
+    saveProfile: (targetId: string, description: string, genres: string[], goals: string[]) => invoke<ScoutPackProfile>("save_scout_pack_profile", { targetId, description, genres, goals }),
+    generateProfile: (targetId: string) => invoke<ScoutPackProfile>("generate_scout_pack_profile", { targetId }),
     recommendations: (targetId: string) =>
       invoke<CandidateSearchResult | null>("get_scout_recommendations", { targetId }),
-    discoverCandidates: (targetId: string) =>
-      invoke<CandidateSearchResult>("discover_scout_candidates", { targetId }),
+    discoverCandidates: (targetId: string, jobId: string, previousRecommendations: Recommendation[]) =>
+      invoke<CandidateSearchResult>("discover_scout_candidates", { targetId, jobId, previousRecommendations: previousRecommendations.map(({ candidate }) => ({ projectId: candidate.projectId, projectUrl: candidate.projectUrl })) }),
+    cancelRecommendations: (jobId: string) => invoke<void>("cancel_scout_recommendations", { jobId }),
+    pauseRecommendations: (jobId: string) => invoke<void>("pause_scout_recommendations", { jobId }),
+    resumeRecommendations: (jobId: string) => invoke<void>("resume_scout_recommendations", { jobId }),
     searchCandidates: (targetId: string, query: string) =>
       invoke<CandidateSearchResult>("search_scout_candidates", { targetId, query }),
   },

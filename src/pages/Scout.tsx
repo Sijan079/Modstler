@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { RefreshCw, ScanSearch, TriangleAlert } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { PageShell } from "@/components/layout/PageShell";
@@ -10,13 +9,15 @@ import { ThemedSelect } from "@/components/ui/themed-select";
 import { ScoutRecommendations } from "@/components/scout/ScoutRecommendations";
 import { useInstances } from "@/hooks/useInstances";
 import { useModSuggestions, useUpsertModSuggestion } from "@/hooks/useMods";
-import { useAnalyzeScoutTarget, useCreateScoutInstanceTarget, useDiscoverScoutCandidates, useScoutAnalysis, useScoutRecommendations, useScoutTargets, useSearchScoutCandidates } from "@/hooks/useScout";
-import type { Recommendation, ScoutInstalledMod } from "@/lib/types";
+import { useCreateScoutInstanceTarget, useScoutAnalysis, useScoutPackProfile, useScoutRecommendations, useScoutTargets, useSearchScoutCandidates } from "@/hooks/useScout";
+import type { Recommendation } from "@/lib/types";
 import { api } from "@/lib/api";
-import { isScoutAnalysisCurrent, scoutPackHealth } from "@/lib/scout-evidence";
+import { isScoutAnalysisCurrent } from "@/lib/scout-evidence";
 import { parseModSourceUrl } from "@/lib/mod-source-url";
-import { formatLoader } from "@/lib/utils";
 import { useAppStore } from "@/store/app";
+import { startRecommendModsJob, useRecommendModsJob } from "@/store/recommend-mods-job";
+
+const SavedSuggestions = lazy(() => import("@/pages/ModSuggestions").then(({ ModSuggestionsPage }) => ({ default: ModSuggestionsPage })));
 
 export function ScoutPage() {
   const { data: instances = [] } = useInstances();
@@ -26,30 +27,31 @@ export function ScoutPage() {
   const [targetId, setTargetId] = useState<string | null>(null);
   const createInstanceTarget = useCreateScoutInstanceTarget();
   const targetRequestInstanceId = useRef<string | null>(null);
-  const analyze = useAnalyzeScoutTarget();
-  const discoverCandidates = useDiscoverScoutCandidates();
+  const recommendJob = useRecommendModsJob();
   const candidateSearch = useSearchScoutCandidates();
   const upsertSuggestion = useUpsertModSuggestion();
   const queryClient = useQueryClient();
   const [candidateQuery, setCandidateQuery] = useState("");
-  const [activeTab, setActiveTab] = useState<"recommendations" | "installed">("recommendations");
+  const [activeTab, setActiveTab] = useState<"recommendations" | "suggestions">("recommendations");
   const [addingProjectId, setAddingProjectId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const selectedTarget = targets.find((target) => target.id === targetId) ?? null;
   const selectedInstance = instances.find((instance) => instance.id === selectedTarget?.instanceId) ?? null;
   const { data: suggestions = [] } = useModSuggestions(selectedTarget?.instanceId ?? null);
-  const { data: decisions = [], refetch: refetchDecisions } = useQuery({
+  const { data: decisions = [] } = useQuery({
     queryKey: ["scout-decisions", targetId], enabled: !!targetId,
     queryFn: () => targetId ? api.scout.listDecisions(targetId) : [],
   });
   const { data: savedAnalysis = null, isLoading: analysisLoading } = useScoutAnalysis(targetId);
-  const { data: savedRecommendations = null, isLoading: recommendationsLoading } = useScoutRecommendations(targetId);
-  const analysis = analyze.data?.targetId === targetId ? analyze.data : savedAnalysis;
+  const { data: savedRecommendations = null } = useScoutRecommendations(targetId);
+  const { data: profile = null, isLoading: profileLoading } = useScoutPackProfile(targetId);
+  const analysis = savedAnalysis;
   const { data: truth, error: truthError } = useQuery({
     queryKey: ["scout-truth", selectedInstance?.id, analysis?.id], enabled: !!selectedInstance,
     queryFn: () => api.mods.truth(selectedInstance!.id),
   });
   const analysisCurrent = truth && analysis ? isScoutAnalysisCurrent(truth, analysis) : null;
+  const recommending = recommendJob.status === "running" && recommendJob.targetId === targetId;
 
   useEffect(() => {
     if (!selectedInstanceId && instances[0]) setSelectedInstance(instances[0].id);
@@ -72,12 +74,7 @@ export function ScoutPage() {
 
   useEffect(() => {
     candidateSearch.reset();
-  }, [targetId, analysis?.id]);
-
-  useEffect(() => {
-    if (!targetId || !analysis || analysisCurrent !== true || recommendationsLoading || savedRecommendations || discoverCandidates.isPending) return;
-    discoverCandidates.mutate(targetId);
-  }, [targetId, analysis?.id, analysisCurrent, recommendationsLoading, savedRecommendations]);
+  }, [targetId, analysis?.id, profile?.updatedAt]);
 
   const suggestedProjects = useMemo(
     () => new Set(suggestions.map((suggestion) => parseModSourceUrl(suggestion.sourceUrl)?.project).filter((project): project is string => !!project)),
@@ -85,7 +82,6 @@ export function ScoutPage() {
   );
   const recommendationResult = candidateSearch.data ?? savedRecommendations;
   const visibleRecommendations = recommendationResult?.recommendations ?? null;
-  const health = useMemo(() => truth && selectedInstance ? scoutPackHealth(truth, selectedInstance) : null, [truth, selectedInstance]);
 
   const selectInstance = (value: string) => {
     if (value === instanceId) return;
@@ -127,95 +123,59 @@ export function ScoutPage() {
     }
   };
 
-  const setDecision = async (projectId: string, decision: "rejected" | "clear") => {
-    if (!targetId) return;
-    await api.scout.setDecision(targetId, projectId, decision);
-    await refetchDecisions();
-    await queryClient.invalidateQueries({ queryKey: ["scout-recommendations", targetId] });
-  };
-
   return (
     <div className="flex flex-col gap-5">
       <PageShell
-        title="Discover"
-        description="Analyze installed mods, find compatible additions, and save ideas for review."
+        title={<ThemedSelect
+          appearance="heading"
+          value={instanceId ?? ""}
+          onValueChange={selectInstance}
+          aria-label="Select instance"
+          disabled={instances.length === 0}
+          placeholder="Select instance"
+          options={instances.map((instance) => ({ value: instance.id, label: instance.name }))}
+        />}
         controls={
-          <>
-            <ThemedSelect
-              className="min-w-[11rem]"
-              value={instanceId ?? ""}
-              onValueChange={selectInstance}
-              aria-label="Select instance"
-              options={[{ value: "", label: "Select instance" }, ...instances.map((instance) => ({ value: instance.id, label: instance.name }))]}
-            />
-            <Button onClick={() => targetId && analyze.mutate(targetId)} disabled={!targetId || analyze.isPending}>
-              {analyze.isPending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <ScanSearch className="h-4 w-4" />}
-              {analyze.isPending ? "Analyzing..." : "Analyze Pack"}
-            </Button>
-            <Button variant="outline" asChild><Link to="/mod-suggestions">Saved suggestions</Link></Button>
-          </>
+          <Button onClick={() => { if (targetId && selectedInstance && startRecommendModsJob(targetId, selectedInstance, recommendationResult?.recommendations ?? [], queryClient)) candidateSearch.reset(); }} disabled={!targetId || !selectedInstance || !profile || recommending}>
+            {recommending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <ScanSearch className="h-4 w-4" />}
+            {recommending ? "Finding mods..." : "Recommend Mods"}
+          </Button>
         }
       />
 
-      {(createInstanceTarget.error || analyze.error) && (
-        <ErrorMessage error={createInstanceTarget.error ?? analyze.error} />
+      {createInstanceTarget.error && (
+        <ErrorMessage error={createInstanceTarget.error} />
       )}
-      {analysis && (
-        <div className="space-y-4">
-          <div className="flex gap-2 border-b border-[var(--color-border)]">
-            <Button variant="ghost" className={activeTab === "recommendations" ? "rounded-none border-b-2 border-[var(--color-primary)]" : "rounded-none text-[var(--color-muted-foreground)]"} onClick={() => setActiveTab("recommendations")}>Recommendations</Button>
-            <Button variant="ghost" className={activeTab === "installed" ? "rounded-none border-b-2 border-[var(--color-primary)]" : "rounded-none text-[var(--color-muted-foreground)]"} onClick={() => setActiveTab("installed")}>Installed Mods</Button>
-          </div>
-          {activeTab === "recommendations" ? (
+      {selectedTarget && <div className="flex gap-2 border-b border-[var(--color-border)]" role="group" aria-label="Discover sections">
+        <Button variant="ghost" aria-pressed={activeTab === "recommendations"} className={activeTab === "recommendations" ? "rounded-none border-b-2 border-[var(--color-primary)]" : "rounded-none text-[var(--color-muted-foreground)]"} onClick={() => setActiveTab("recommendations")}>Recommendations</Button>
+        <Button variant="ghost" aria-pressed={activeTab === "suggestions"} className={activeTab === "suggestions" ? "rounded-none border-b-2 border-[var(--color-primary)]" : "rounded-none text-[var(--color-muted-foreground)]"} onClick={() => setActiveTab("suggestions")}>Suggestions ({suggestions.length})</Button>
+      </div>}
+      {activeTab === "suggestions" && selectedTarget ? <Suspense fallback={<Card><CardContent className="p-5 text-sm text-[var(--color-muted-foreground)]">Loading suggestions…</CardContent></Card>}><SavedSuggestions key={selectedTarget.id} embedded /></Suspense> : selectedTarget && !profile && !profileLoading ? (
+        <Card><CardContent className="flex flex-wrap items-center justify-between gap-4 p-5 text-sm"><p>A pack must have a profile before Discover can tailor its recommendations. Create one for this instance first.</p><Button variant="outline" asChild><Link to="/instances">Open Instances</Link></Button></CardContent></Card>
+      ) : analysis ? (
             <ScoutRecommendations
               query={candidateQuery}
               onQueryChange={setCandidateQuery}
               onSearch={searchCandidates}
-              loading={candidateSearch.isPending || discoverCandidates.isPending}
+              loading={candidateSearch.isPending || recommending}
               canSearch={analysisCurrent === true}
-              error={candidateSearch.error ?? discoverCandidates.error ?? upsertSuggestion.error ?? actionError}
+              error={candidateSearch.error ?? upsertSuggestion.error ?? actionError}
               result={visibleRecommendations}
+              searchWarning={recommendationResult?.searchWarning ?? null}
               truth={analysisCurrent ? truth ?? null : null}
               analysis={analysis}
               instance={selectedInstance}
               decisions={decisions}
               savedProjects={suggestedProjects}
-              health={health}
-              truthError={truthError ?? (analysisCurrent === false ? "The pack changed since this Scout analysis. Analyze Pack again to refresh recommendation evidence." : null)}
+              truthError={truthError ?? (analysisCurrent === false ? "The pack changed since the last recommendation scan. Choose Recommend Mods to refresh it." : null)}
               canSave={!!selectedTarget?.instanceId && analysisCurrent === true}
               addingProjectId={addingProjectId}
               onSave={addToSuggestions}
-              onDecision={setDecision}
             />
-          ) : (
-            <InstalledMods analysis={analysis.mods} failures={analysis.failures} cacheHits={analysis.providerCacheHits} fetches={analysis.providerFetches} warning={analysis.providerWarning} />
-          )}
-        </div>
-      )}
-      {selectedTarget && !analysis && !analysisLoading && (
-        <Card><CardContent className="p-8 text-center text-sm text-[var(--color-muted-foreground)]">No analysis yet. Scout reads mod JAR metadata only after you choose <strong>Analyze Pack</strong>.</CardContent></Card>
-      )}
+      ) : selectedTarget && !analysis && !analysisLoading ? (
+        <Card><CardContent className="p-8 text-center text-sm text-[var(--color-muted-foreground)]">Choose <strong>Recommend Mods</strong> to scan installed content and find mods that fit this pack's profile.</CardContent></Card>
+      ) : null}
     </div>
-  );
-}
-
-function formatTag(tag: string): string {
-  return tag.split(/[-_\s]+/).filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(" ");
-}
-
-function InstalledMods({ analysis, failures, cacheHits, fetches, warning }: { analysis: ScoutInstalledMod[]; failures: Array<{ fileName: string; message: string }>; cacheHits: number; fetches: number; warning: string | null }) {
-  const mods = useMemo(() => [...analysis].sort((left, right) => left.metadata.name.localeCompare(right.metadata.name)), [analysis]);
-  return (
-    <Card>
-      <CardContent className="p-0">
-        <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-3"><div><h2 className="font-semibold">Installed Mods</h2><p className="text-sm text-[var(--color-muted-foreground)]">JAR metadata enriched with exact-hash Modrinth categories. {cacheHits} cached, {fetches} fetched. No mod files were changed.</p></div><Badge variant="secondary">{mods.length} parsed</Badge></div>
-        <div className="max-h-[34rem] overflow-auto">
-          <table className="w-full text-left text-sm"><thead className="sticky top-0 bg-[var(--color-card)] text-xs text-[var(--color-muted-foreground)]"><tr><th className="px-4 py-3 font-medium">Mod</th><th className="px-4 py-3 font-medium">Version</th><th className="px-4 py-3 font-medium">Loader</th><th className="px-4 py-3 font-medium">Role</th><th className="px-4 py-3 font-medium">Modrinth categories</th><th className="px-4 py-3 font-medium">Dependencies</th></tr></thead><tbody>{mods.map((mod) => <tr key={mod.filePath} className="border-t border-[var(--color-border)]"><td className="px-4 py-3"><p className="font-medium">{mod.metadata.name}</p><p className="mt-0.5 font-mono text-xs text-[var(--color-muted-foreground)]">{mod.metadata.modId ?? mod.fileName}</p></td><td className="px-4 py-3">{mod.metadata.version}</td><td className="px-4 py-3">{formatLoader(mod.metadata.loader)}</td><td className="px-4 py-3"><Badge variant={mod.classification === "library" ? "secondary" : "default"}>{formatTag(mod.classification)}</Badge></td><td className="max-w-64 px-4 py-3 text-xs text-[var(--color-muted-foreground)]">{mod.providerMetadata?.categories.length ? mod.providerMetadata.categories.map(formatTag).join(", ") : "Not available"}</td><td className="max-w-72 px-4 py-3 text-xs text-[var(--color-muted-foreground)]">{mod.metadata.dependencies.length ? mod.metadata.dependencies.map((dependency) => dependency.modId).join(", ") : "—"}</td></tr>)}</tbody></table>
-        </div>
-        {warning && <div className="border-t border-yellow-500/30 bg-yellow-500/5 p-4 text-sm text-yellow-300">{warning}</div>}
-        {failures.length > 0 && <div className="border-t border-yellow-500/30 bg-yellow-500/5 p-4"><div className="flex items-center gap-2 font-medium text-yellow-300"><TriangleAlert className="h-4 w-4" />{failures.length} JAR file{failures.length === 1 ? "" : "s"} could not be identified</div><ul className="mt-2 space-y-1 text-xs text-[var(--color-muted-foreground)]">{failures.map((failure) => <li key={failure.fileName}><span className="font-medium">{failure.fileName}:</span> {failure.message}</li>)}</ul></div>}
-      </CardContent>
-    </Card>
   );
 }
 

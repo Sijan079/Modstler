@@ -22,7 +22,7 @@ use crate::models::mod_metadata::{
 };
 use crate::models::pack_item::{PackItem, PackItemMetadata, PackType, UpdatePackItemMetadataInput};
 use crate::models::pack_truth::SavedPackHealthCheck;
-use crate::models::scout::{ScoutAnalysis, ScoutRecommendationDecision, ScoutTarget};
+use crate::models::scout::{ScoutAnalysis, ScoutPackProfile, ScoutRecommendationDecision, ScoutTarget};
 use crate::models::settings::AppSettings;
 use crate::models::updates::{SavedUpdateCheck, UpdateRow};
 
@@ -186,6 +186,11 @@ CREATE TABLE IF NOT EXISTS scout_analyses (
     target_id TEXT NOT NULL REFERENCES scout_targets(id) ON DELETE CASCADE,
     scanned_at TEXT NOT NULL,
     analysis_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scout_pack_profiles (
+    target_id TEXT PRIMARY KEY NOT NULL REFERENCES scout_targets(id) ON DELETE CASCADE,
+    profile_json TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS scout_provider_cache (
@@ -468,6 +473,25 @@ impl Database {
             .transpose()?
             .map(|json| serde_json::from_str(&json).map_err(Into::into))
             .transpose()
+    }
+
+    pub fn get_scout_pack_profile(&self, target_id: &str) -> Result<Option<ScoutPackProfile>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut statement = conn.prepare("SELECT profile_json FROM scout_pack_profiles WHERE target_id = ?1")?;
+        let mut rows = statement.query(params![target_id])?;
+        rows.next()?
+            .map(|row| serde_json::from_str::<ScoutPackProfile>(&row.get::<_, String>(0)?).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn save_scout_pack_profile(&self, profile: &ScoutPackProfile) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO scout_pack_profiles (target_id, profile_json) VALUES (?1, ?2)
+             ON CONFLICT(target_id) DO UPDATE SET profile_json = excluded.profile_json",
+            params![profile.target_id, serde_json::to_string(profile)?],
+        )?;
+        Ok(())
     }
 
     pub fn get_scout_provider_cache(
@@ -3870,5 +3894,26 @@ mod tests {
         let remaining = db.list_scout_recommendation_decisions(&first.id).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].project_id, "project-b");
+    }
+
+    #[test]
+    fn edited_scout_profile_survives_database_round_trip() {
+        let db = test_db();
+        let target = db.upsert_scout_target("pack".into(), "pack/mods".into(), None).unwrap();
+        let profile = ScoutPackProfile {
+            target_id: target.id.clone(),
+            description: "A hand tuned exploration pack".into(),
+            genres: vec!["Exploration".into()],
+            goals: vec!["Find more structures".into()],
+            source_count: 2,
+            edited: true,
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        db.save_scout_pack_profile(&profile).unwrap();
+        let saved = db.get_scout_pack_profile(&target.id).unwrap().unwrap();
+        assert_eq!(saved.description, profile.description);
+        assert_eq!(saved.genres, profile.genres);
+        assert_eq!(saved.goals, profile.goals);
+        assert!(saved.edited);
     }
 }

@@ -97,6 +97,7 @@ pub fn analyze_target(
         provider_cache_hits: 0,
         provider_fetches: 0,
         provider_warning: None,
+        profile_warning: None,
     })
 }
 

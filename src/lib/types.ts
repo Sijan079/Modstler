@@ -543,6 +543,17 @@ export interface ScoutProviderMetadata {
   title: string;
   categories: string[];
   projectUrl: string;
+  description: string;
+}
+
+export interface ScoutPackProfile {
+  targetId: string;
+  description: string;
+  genres: string[];
+  goals: string[];
+  sourceCount: number;
+  edited: boolean;
+  updatedAt: string;
 }
 
 export interface ScoutAnalysis {
@@ -559,6 +570,7 @@ export interface ScoutAnalysis {
   providerCacheHits: number;
   providerFetches: number;
   providerWarning: string | null;
+  profileWarning: string | null;
 }
 
 export interface CandidateMod {
@@ -577,6 +589,8 @@ export interface CandidateMod {
 
 export interface CandidateSearchResult {
   query: string;
+  searchQueries: string[];
+  searchWarning: string | null;
   minecraftVersion: string;
   loader: ModLoaderKind;
   fetchedAt: string;

@@ -24,7 +24,7 @@ pub fn explain_candidates(
     let goal_terms = goal
         .split(|character: char| !character.is_ascii_alphanumeric())
         .map(str::to_ascii_lowercase)
-        .filter(|term| term.len() >= 3)
+        .filter(|term| term.len() >= 4 && !["with", "from", "that", "this", "pack", "minecraft", "focused", "featuring", "mods", "resource", "datapacks", "installed", "source", "descriptions", "highlight", "content"].contains(&term.as_str()))
         .collect::<HashSet<_>>();
     let mut recommendations = candidates.into_iter().map(|candidate| {
         let matching_categories = candidate.categories.iter()

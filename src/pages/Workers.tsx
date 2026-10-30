@@ -17,6 +17,7 @@ import { useConfigScanJob } from "@/store/config-scan-job";
 import { useInstanceLoadJob } from "@/store/instance-load-job";
 import { useInstanceFileJob } from "@/store/instance-file-job";
 import { useExportZipJob } from "@/store/export-zip-job";
+import { useRecommendModsJob } from "@/store/recommend-mods-job";
 import { cancelQueuedWorker, useWorkerSchedule } from "@/store/worker-scheduler";
 
 export function WorkersPage() {
@@ -24,6 +25,7 @@ export function WorkersPage() {
   const deletion = useModDeletionJob();
   const scan = useModScanJob();
   const health = usePackHealthJob();
+  const recommendations = useRecommendModsJob();
   const packWorker = usePackWorkerJob();
   const single = useModChangeJobLock();
   const relationships = useRelationshipRebuildJob();
@@ -34,6 +36,19 @@ export function WorkersPage() {
   const exportZip = useExportZipJob();
   const waiting = useWorkerSchedule((state) => state.waiting);
   const workers = [
+    recommendations.status === "running" ? {
+      name: "Recommend Mods",
+      icon: ScanSearch,
+      currentMod: `${recommendations.instanceName}: ${recommendations.cancelRequested ? "Finishing current step" : recommendations.currentTask}`,
+      progress: `${recommendations.completed}/${recommendations.total}`,
+      percent: recommendations.total ? recommendations.completed / recommendations.total * 100 : 0,
+      cancelRequested: recommendations.cancelRequested,
+      cancel: recommendations.currentTask === "Saving recommendations" ? null : recommendations.cancel,
+      pause: recommendations.currentTask === "Saving recommendations" ? undefined : recommendations.pause,
+      resume: recommendations.resume,
+      pauseRequested: recommendations.pauseRequested,
+      paused: recommendations.paused,
+    } : null,
     packWorker.status === "running" ? {
       name: packWorker.kind === "scan" ? "Scan Packs" : packWorker.kind === "copy" ? "Copy Packs" : packWorker.kind === "delete" ? "Remove Packs" : packWorker.kind === "enable" ? "Enable Packs" : "Disable Packs",
       icon: packWorker.kind === "scan" ? ScanSearch : packWorker.kind === "copy" ? Copy : packWorker.kind === "delete" ? Trash2 : packWorker.kind === "enable" ? Eye : EyeOff,
