@@ -158,6 +158,7 @@ export function UpdatesPage() {
     () => rows.filter((row) => selectedIds.has(row.itemId) && row.latestFile),
     [rows, selectedIds]
   );
+  const updatableRows = useMemo(() => rows.filter(canReplaceArtifact), [rows]);
   const availableCount = useMemo(() => rows.filter((row) => row.status === "updateAvailable").length, [rows]);
 
   useEffect(() => { setPage(1); }, [search, statusFilter, sort, instanceId]);
@@ -340,15 +341,28 @@ export function UpdatesPage() {
           </span>
         }
         controls={
-          <Button
-            variant="ghost"
-            className="bg-transparent hover:bg-transparent hover:text-[var(--color-primary)]"
-            disabled={!selectedInstance || !!activeModChangeJob}
-            onClick={handleCheck}
-          >
-            <RefreshCw className={`h-4 w-4 ${checkRunning ? "animate-spin" : ""}`} />
-            Check Updates
-          </Button>
+          <>
+            {updatableRows.length > 0 && (
+              <Button
+                variant="ghost"
+                className="bg-transparent hover:bg-transparent hover:text-[var(--color-primary)]"
+                disabled={!!activeModChangeJob}
+                onClick={() => handleUpdateRows(updatableRows)}
+              >
+                <Download className="h-4 w-4" />
+                Update all ({updatableRows.length})
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              className="bg-transparent hover:bg-transparent hover:text-[var(--color-primary)]"
+              disabled={!selectedInstance || !!activeModChangeJob}
+              onClick={handleCheck}
+            >
+              <RefreshCw className={`h-4 w-4 ${checkRunning ? "animate-spin" : ""}`} />
+              Check Updates
+            </Button>
+          </>
         }
       />
 

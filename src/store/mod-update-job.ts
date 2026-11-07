@@ -73,6 +73,7 @@ function runModUpdateJob(
     let savedRows = rows;
     const failures: UpdateFailure[] = [];
     let completed = 0;
+    const updatedSummaries: string[] = [];
     let saveError: string | null = null;
     const batchId = crypto.randomUUID();
     const prefetches = new Map<number, Promise<string | null>>();
@@ -140,6 +141,7 @@ function runModUpdateJob(
             message: null,
           };
           completed += 1;
+          updatedSummaries.push(`${row.fileName} ${row.currentVersion ?? "?"} -> ${updatedRow.currentVersion ?? "?"}`);
           useModUpdateJob.setState((state) => ({ completed, updatedRows: [...state.updatedRows, updatedRow] }));
           void queryClient.invalidateQueries({ queryKey: ["mods", instance.id] });
           savedRows = savedRows.map((item) => item.itemId === row.itemId ? updatedRow : item);
@@ -166,6 +168,13 @@ function runModUpdateJob(
       }
       const cancelled = useModUpdateJob.getState().cancelRequested && useModUpdateJob.getState().processed < requests.length;
       useModUpdateJob.setState({ status: cancelled ? "cancelled" : failures.length ? "error" : "success", currentMod: "", failures, minimized: failures.length ? false : useModUpdateJob.getState().minimized });
+      const notAttempted = requests.length - useModUpdateJob.getState().processed;
+      const summary = [
+        `Update batch ${batchId} ${cancelled ? "cancelled" : "finished"}: ${completed} of ${requests.length} updated, ${failures.length} failed${notAttempted > 0 ? `, ${notAttempted} not attempted` : ""}.`,
+        updatedSummaries.length ? `Updated: ${updatedSummaries.join("; ")}.` : "",
+        failures.length ? `Failed: ${failures.map((failure) => `${failure.name} (${failure.reason})`).join("; ")}.` : "",
+      ].filter(Boolean).join(" ");
+      await api.updates.log(instance.id, failures.length ? "error" : cancelled ? "warn" : "info", summary).catch(() => {});
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : String(cause);
       useModUpdateJob.setState({ status: "error", currentMod: "", failures: [...failures, { name: "Update job", reason }], minimized: false });
