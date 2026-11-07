@@ -90,6 +90,7 @@ export const api = {
     profile: (targetId: string) => invoke<ScoutPackProfile | null>("get_scout_pack_profile", { targetId }),
     saveProfile: (targetId: string, description: string, genres: string[], goals: string[]) => invoke<ScoutPackProfile>("save_scout_pack_profile", { targetId, description, genres, goals }),
     generateProfile: (targetId: string) => invoke<ScoutPackProfile>("generate_scout_pack_profile", { targetId }),
+    profileGenerationAvailable: () => invoke<boolean>("scout_profile_generation_available"),
     recommendations: (targetId: string) =>
       invoke<CandidateSearchResult | null>("get_scout_recommendations", { targetId }),
     discoverCandidates: (targetId: string, jobId: string, previousRecommendations: Recommendation[]) =>

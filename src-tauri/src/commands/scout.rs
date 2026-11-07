@@ -606,6 +606,11 @@ async fn fetch_source_description(source: &str) -> Option<String> {
     Some(detail)
 }
 
+#[tauri::command]
+pub fn scout_profile_generation_available() -> bool {
+    backend_api_key("GEMINI_API_KEY").is_some()
+}
+
 fn curseforge_api_key() -> Option<String> {
     backend_api_key("CURSEFORGE_API_KEY")
 }
@@ -687,7 +692,7 @@ pub async fn search_scout_candidates(
     let (analysis, minecraft_version) = compatible_analysis(&target_id)?;
     let loader_key = format!("{:?}", analysis.loader).to_ascii_lowercase();
     let cache_key = format!(
-        "modrinth-recommendations-v6:{}:{}:{}:{}:{}",
+        "modrinth-recommendations-v7:{}:{}:{}:{}:{}",
         analysis.id,
         profile.updated_at,
         minecraft_version,
@@ -782,6 +787,16 @@ fn kept_project_urls(target_id: &str) -> Result<HashSet<String>, String> {
     })
 }
 
+/// Ids of saved suggestions whose project is already installed, so they can be dropped.
+pub(crate) fn installed_suggestion_ids(suggestions: &[crate::models::mod_metadata::ModSuggestion], mods: &[crate::models::mod_metadata::ModFile]) -> Vec<String> {
+    let installed: HashSet<String> = mods.iter()
+        .filter_map(|mod_file| mod_file.source_url.clone().or_else(|| mod_file.metadata.as_ref().and_then(|metadata| metadata.modrinth_url.clone())))
+        .filter_map(|url| project_url_key(&url)).collect();
+    suggestions.iter()
+        .filter(|suggestion| suggestion.source_url.as_deref().and_then(project_url_key).is_some_and(|key| installed.contains(&key)))
+        .map(|suggestion| suggestion.id.clone()).collect()
+}
+
 fn project_url_key(raw: &str) -> Option<String> {
     let url = reqwest::Url::parse(raw).ok()?;
     Some(format!("{}{}", url.host_str()?.trim_start_matches("www.").to_ascii_lowercase(), url.path().trim_end_matches('/').to_ascii_lowercase()))
@@ -853,6 +868,24 @@ fn merge_goal_candidates(groups: Vec<Vec<crate::models::scout::CandidateMod>>) -
         if !progressed { break; }
     }
     (merged, order)
+}
+
+const STALE_AFTER_DAYS: i64 = 730;
+
+/// Orders by fit label, then active before long-unmaintained mods, then by search round (so every goal
+/// stays represented), and finally by popularity within a round.
+fn rank_recommendations(recommendations: &mut [crate::models::scout::Recommendation], order: &HashMap<String, usize>, goal_count: usize, now: chrono::DateTime<chrono::Utc>) {
+    recommendations.sort_by_key(|recommendation| {
+        let candidate = &recommendation.candidate;
+        let stale = chrono::DateTime::parse_from_rfc3339(&candidate.date_modified)
+            .is_ok_and(|modified| (now - modified.with_timezone(&chrono::Utc)).num_days() > STALE_AFTER_DAYS);
+        (
+            match recommendation.fit.label.as_str() { "Goal match" => 0, "Pack theme match" => 1, _ => 2 },
+            stale,
+            order.get(&candidate.project_id).copied().unwrap_or(usize::MAX) / goal_count,
+            std::cmp::Reverse(candidate.downloads),
+        )
+    });
 }
 
 fn unique_candidate_count(groups: &[Vec<crate::models::scout::CandidateMod>]) -> usize {
@@ -994,6 +1027,7 @@ async fn search_candidates_for_analysis(
         }
     }
     if let Some(job) = job { job.checkpoint().await?; job.progress(2, 4, "Checking compatible releases"); }
+    let goal_count = groups.len().max(1);
     let (candidates, candidate_order) = merge_goal_candidates(groups);
     if max_results == 10 && candidates.is_empty() {
         return Err(if raw_hits == 0 {
@@ -1003,11 +1037,9 @@ async fn search_candidates_for_analysis(
         });
     }
     let mut scored = explain_candidates(candidates, &analysis.mods, &scoring_goal);
-    scored.sort_by_key(|recommendation| (
-        match recommendation.fit.label.as_str() { "Goal match" => 0, "Pack theme match" => 1, _ => 2 },
-        candidate_order.get(&recommendation.candidate.project_id).copied().unwrap_or(usize::MAX),
-    ));
-    scored.truncate(max_results);
+    rank_recommendations(&mut scored, &candidate_order, goal_count, chrono::Utc::now());
+    // Check a few extra so mods without a compatible release can be dropped without leaving empty slots.
+    scored.truncate(max_results * 2);
 
     let provider = ModrinthProvider::default();
     let semaphore = Arc::new(tokio::sync::Semaphore::new(5));
@@ -1066,6 +1098,8 @@ async fn search_candidates_for_analysis(
         );
         if let Some(job) = job { job.progress(2, 4, &format!("Checking compatible releases ({}/{total_checks})", index + 1)); }
     }
+    recommendations.retain(|recommendation| recommendation.availability != "none");
+    recommendations.truncate(max_results);
     if let Some(job) = job { job.checkpoint().await?; job.progress(3, 4, "Saving recommendations"); }
     let result = CandidateSearchResult {
         query: scoring_goal,
@@ -1107,7 +1141,7 @@ async fn search_candidates_for_analysis(
 }
 
 fn baseline_recommendations_cache_key(analysis_id: &str, profile: Option<&ScoutPackProfile>) -> String {
-    format!("modrinth-recommendations-baseline-v5:{analysis_id}:{}", profile.map(|profile| profile.updated_at.as_str()).unwrap_or("none"))
+    format!("modrinth-recommendations-baseline-v6:{analysis_id}:{}", profile.map(|profile| profile.updated_at.as_str()).unwrap_or("none"))
 }
 
 fn profile_categories(analysis: &ScoutAnalysis) -> Vec<String> {
@@ -1155,7 +1189,7 @@ fn normalize_identifier(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{cancel_scout_recommendations, eligible_candidates, find_curseforge_mod_id, gemini_retryable_status, gemini_status_error, goal_queries, goal_search_terms, html_meta_description, leftover_project_ids, merge_goal_candidates, normalize_identifier, pause_scout_recommendations, profile_fallback_queries, profile_search_queries, project_url_key, recommendation_jobs, resume_scout_recommendations, unique_uncached_hashes, PreviousRecommendation};
+    use super::{cancel_scout_recommendations, rank_recommendations, installed_suggestion_ids, eligible_candidates, find_curseforge_mod_id, gemini_retryable_status, gemini_status_error, goal_queries, goal_search_terms, html_meta_description, leftover_project_ids, merge_goal_candidates, normalize_identifier, pause_scout_recommendations, profile_fallback_queries, profile_search_queries, project_url_key, recommendation_jobs, resume_scout_recommendations, unique_uncached_hashes, PreviousRecommendation};
     use crate::models::scout::{CandidateMod, ScoutPackProfile};
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::Ordering;
@@ -1268,6 +1302,49 @@ mod tests {
             recommendation("skipped-id", "https://modrinth.com/mod/skipped"),
         ], &saved_urls);
         assert_eq!(leftovers, vec!["skipped-id"]);
+    }
+
+    #[test]
+    fn ranking_keeps_goals_in_rotation_and_demotes_stale_mods() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-07T00:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let rec = |id: &str, label: &str, downloads: u64, modified: &str| crate::models::scout::Recommendation {
+            candidate: crate::models::scout::CandidateMod {
+                project_id: id.into(), slug: id.into(), title: id.into(), description: String::new(), author: String::new(),
+                categories: vec![], supported_versions: vec![], downloads, icon_url: None, date_modified: modified.into(), project_url: String::new(),
+            },
+            fit: crate::models::scout::PackFit { label: label.into(), reason: String::new(), matching_categories: vec![], matching_goal_terms: vec![] },
+            availability: "unknown".into(), version_evidence: None, evidence_warning: None,
+        };
+        let mut recs = vec![
+            rec("round2-popular", "Goal match", 900, "2026-10-01T00:00:00Z"),
+            rec("round1-small", "Goal match", 10, "2026-10-01T00:00:00Z"),
+            rec("round1-big", "Goal match", 500, "2026-10-01T00:00:00Z"),
+            rec("stale", "Goal match", 99999, "2023-01-01T00:00:00Z"),
+            rec("theme", "Pack theme match", 99999, "2026-10-01T00:00:00Z"),
+        ];
+        let order = HashMap::from([("round1-small".to_string(), 0), ("round1-big".to_string(), 1), ("round2-popular".to_string(), 2), ("stale".to_string(), 3), ("theme".to_string(), 4)]);
+        rank_recommendations(&mut recs, &order, 2, now);
+        let ids: Vec<_> = recs.iter().map(|rec| rec.candidate.project_id.as_str()).collect();
+        assert_eq!(ids, vec!["round1-big", "round1-small", "round2-popular", "stale", "theme"]);
+    }
+
+    #[test]
+    fn suggestions_for_installed_projects_are_dropped() {
+        let suggestion = |id: &str, url: Option<&str>| serde_json::from_value(serde_json::json!({
+            "id": id, "instanceId": "i", "fileName": id, "filePath": "", "enabled": true, "hashSha256": null, "sourceUrl": url, "metadata": null,
+        })).unwrap();
+        let installed = |source: Option<&str>, modrinth: Option<&str>| serde_json::from_value(serde_json::json!({
+            "id": "m", "instanceId": "i", "fileName": "m.jar", "filePath": "", "installedAt": "", "enabled": true, "hashSha256": null, "sourceUrl": source,
+            "metadata": { "name": "M", "version": "1", "authors": [], "modrinthUrl": modrinth, "dependencies": [], "loader": "fabric", "modId": null },
+        })).unwrap();
+        let suggestions = vec![
+            suggestion("by-source", Some("https://www.modrinth.com/mod/sodium/")),
+            suggestion("by-metadata", Some("https://modrinth.com/mod/lithium")),
+            suggestion("not-installed", Some("https://modrinth.com/mod/iris")),
+            suggestion("no-url", None),
+        ];
+        let mods = vec![installed(Some("https://modrinth.com/mod/sodium"), None), installed(None, Some("https://modrinth.com/mod/lithium"))];
+        assert_eq!(installed_suggestion_ids(&suggestions, &mods), vec!["by-source", "by-metadata"]);
     }
 
     #[test]

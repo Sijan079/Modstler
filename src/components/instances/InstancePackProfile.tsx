@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useCreateScoutInstanceTarget, useGenerateScoutPackProfile, useSaveScoutPackProfile, useScoutPackProfile, useScoutTargets } from "@/hooks/useScout";
+import { useCreateScoutInstanceTarget, useGenerateScoutPackProfile, useSaveScoutPackProfile, useScoutProfileGenerationAvailable, useScoutPackProfile, useScoutTargets } from "@/hooks/useScout";
 
 export function InstancePackProfile({ instanceId, instanceName }: { instanceId: string; instanceName: string }) {
   const { data: targets = [], isLoading: targetsLoading } = useScoutTargets();
@@ -13,6 +13,7 @@ export function InstancePackProfile({ instanceId, instanceName }: { instanceId: 
   const saveProfile = useSaveScoutPackProfile();
   const generateProfile = useGenerateScoutPackProfile();
   const createTarget = useCreateScoutInstanceTarget();
+  const { data: canGenerate = false } = useScoutProfileGenerationAvailable();
   const [editing, setEditing] = useState(false);
   const [description, setDescription] = useState("");
   const [genres, setGenres] = useState("");
@@ -82,9 +83,9 @@ export function InstancePackProfile({ instanceId, instanceName }: { instanceId: 
           {createTarget.error && <p role="alert" className="text-sm text-[var(--color-destructive)]">{String(createTarget.error)}</p>}
           {generateProfile.error && <p role="alert" className="text-sm text-[var(--color-destructive)]">{String(generateProfile.error)}</p>}
           {generateProfile.isSuccess && <p role="status" className="text-sm text-[var(--color-muted-foreground)]">Gemini profile generated. Review it before closing.</p>}
-          <p className="text-xs text-[var(--color-muted-foreground)]">Generate with Gemini creates or replaces this profile and sends installed project names, categories, and public descriptions to Google. Google's free API tier may use submitted content to improve its products.</p>
+          {canGenerate && <p className="text-xs text-[var(--color-muted-foreground)]">Generate with Gemini creates or replaces this profile and sends installed project names, categories, and public descriptions to Google. Google's free API tier may use submitted content to improve its products.</p>}
         </div>
-        <div className="flex flex-wrap justify-end gap-2"><Button variant="ghost" onClick={() => setEditing(false)}>Close</Button><Button variant="outline" disabled={createTarget.isPending || generateProfile.isPending || saveProfile.isPending} onClick={() => void generate()}>{generateProfile.isPending || createTarget.isPending ? <RefreshCw aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Sparkles aria-hidden="true" className="h-4 w-4" />}{generateProfile.isPending || createTarget.isPending ? "Generating…" : "Generate with Gemini"}</Button><Button disabled={createTarget.isPending || saveProfile.isPending || generateProfile.isPending || (!description.trim() && !genres.trim() && !goals.trim()) || (description === profile?.description && genres === profile?.genres.join(", ") && goals === profile?.goals.join("\n"))} onClick={() => void save()}>{saveProfile.isPending ? "Saving…" : "Save profile"}</Button></div>
+        <div className="flex flex-wrap justify-end gap-2"><Button variant="ghost" onClick={() => setEditing(false)}>Close</Button>{canGenerate && <Button variant="outline" disabled={createTarget.isPending || generateProfile.isPending || saveProfile.isPending} onClick={() => void generate()}>{generateProfile.isPending || createTarget.isPending ? <RefreshCw aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Sparkles aria-hidden="true" className="h-4 w-4" />}{generateProfile.isPending || createTarget.isPending ? "Generating…" : "Generate with Gemini"}</Button>}<Button disabled={createTarget.isPending || saveProfile.isPending || generateProfile.isPending || (!description.trim() && !genres.trim() && !goals.trim()) || (description === profile?.description && genres === profile?.genres.join(", ") && goals === profile?.goals.join("\n"))} onClick={() => void save()}>{saveProfile.isPending ? "Saving…" : "Save profile"}</Button></div>
       </DialogContent>
     </Dialog>
   </>;

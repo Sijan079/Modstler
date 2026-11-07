@@ -29,6 +29,10 @@ export function useSaveScoutPackProfile() {
   });
 }
 
+export function useScoutProfileGenerationAvailable() {
+  return useQuery({ queryKey: ["scout-profile-generation-available"], queryFn: api.scout.profileGenerationAvailable, staleTime: Infinity });
+}
+
 export function useGenerateScoutPackProfile() {
   const queryClient = useQueryClient();
   return useMutation({

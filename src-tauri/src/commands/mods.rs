@@ -1146,10 +1146,16 @@ fn file_installed_at(path: &Path) -> Option<String> {
 #[command]
 pub async fn list_mod_suggestions(instance_id: String) -> Result<Vec<ModSuggestion>, String> {
     with_state(|state| {
-        state
-            .db
-            .list_mod_suggestions(&instance_id)
-            .map_err(|e| e.to_string())
+        let suggestions = state.db.list_mod_suggestions(&instance_id).map_err(|e| e.to_string())?;
+        let mods = state.db.list_mods(&instance_id).map_err(|e| e.to_string())?;
+        let installed = crate::commands::scout::installed_suggestion_ids(&suggestions, &mods);
+        if installed.is_empty() {
+            return Ok(suggestions);
+        }
+        for id in &installed {
+            state.db.delete_mod_suggestion(id).map_err(|e| e.to_string())?;
+        }
+        Ok(suggestions.into_iter().filter(|suggestion| !installed.contains(&suggestion.id)).collect())
     })
 }
 

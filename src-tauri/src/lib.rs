@@ -41,7 +41,7 @@ use commands::scout::{
     analyze_scout_target, create_scout_instance_target, create_scout_target,
     cancel_scout_recommendations, discover_scout_candidates, get_latest_scout_analysis, get_scout_pack_profile, get_scout_recommendations,
     list_scout_recommendation_decisions, list_scout_targets, search_scout_candidates,
-    pause_scout_recommendations, resume_scout_recommendations, set_scout_recommendation_decision, save_scout_pack_profile, generate_scout_pack_profile,
+    pause_scout_recommendations, resume_scout_recommendations, set_scout_recommendation_decision, save_scout_pack_profile, generate_scout_pack_profile, scout_profile_generation_available,
 };
 use commands::settings::{get_settings, save_settings};
 use commands::updates::{
@@ -113,6 +113,7 @@ pub fn run() {
             get_scout_pack_profile,
             save_scout_pack_profile,
             generate_scout_pack_profile,
+            scout_profile_generation_available,
             get_scout_recommendations,
             discover_scout_candidates,
             cancel_scout_recommendations,
