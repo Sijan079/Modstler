@@ -43,11 +43,16 @@ export function proposedTruth(plan: ChangePlan): PackTruth {
         resolution: "missing" as const,
       }))
     : [];
-  const relationships = [...existing, ...candidateEdges].map((edge): DeclaredRelationship => {
+  const allEdges = [...existing, ...candidateEdges];
+  const enabledPaths = new Set(mods.filter((mod) => mod.enabled).map((mod) => mod.filePath));
+  const bundledIds = new Set(allEdges.filter((edge) => edge.kind === "embedded" && enabledPaths.has(edge.sourceFilePath)).map((edge) => edge.targetModId.toLowerCase()));
+  const relationships = allEdges.map((edge): DeclaredRelationship => {
     const id = edge.targetModId.toLowerCase();
     if (edge.kind === "embedded") return { ...edge, targetFilePath: null, resolution: "embedded" };
     if (externalIds.has(id)) return { ...edge, targetFilePath: null, resolution: "external" };
     const targets = ids.get(id) ?? [];
+    // Same rule as the backend: a required dependency bundled inside an enabled jar is satisfied.
+    if (edge.kind === "required" && !targets.some((path) => enabledPaths.has(path)) && bundledIds.has(id)) return { ...edge, targetFilePath: null, resolution: "embedded" };
     return { ...edge, targetFilePath: targets.length === 1 ? targets[0] : null,
       resolution: targets.length === 1 ? "installed" : targets.length ? "ambiguous" : "missing" };
   });

@@ -38,6 +38,17 @@ test("updating a library reports dependent version break", () => {
   assert.ok(changeFindings(change, instance).some((finding) => finding.code === "dependencyVersion"));
 });
 
+test("a dependency bundled inside another jar stays satisfied after an unrelated update", () => {
+  const change = plan("update", "mods/library.jar", "mods/library.jar", { ...base.mods[1].observed, version: "2.2.0" });
+  const edge = (source, targetModId, kind, resolution) => ({ sourceFilePath: source, targetModId, targetFilePath: null, kind, versionRange: null, side: null, manifestPath: "mods.toml", resolution });
+  change.truth.mods.push({ ...structuredClone(base.mods[0]), fileName: "bundler.jar", filePath: "mods/bundler.jar", observed: { ...base.mods[0].observed, name: "Bundler", modId: "bundler" } });
+  change.truth.relationships.push(
+    edge("mods/app.jar", "foundation", "required", "embedded"),
+    edge("mods/bundler.jar", "foundation", "embedded", "embedded"),
+  );
+  assert.ok(!changeFindings(change, instance).some((finding) => finding.code === "missingDependency"));
+});
+
 test("same-filename update does not report an unchanged compatibility warning", () => {
   const change = plan("update", "mods/app.jar", "mods/app.jar", { ...base.mods[0].observed });
   change.truth.mods[0].observed.loader = "forge";
