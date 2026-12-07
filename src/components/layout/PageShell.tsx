@@ -8,9 +8,9 @@ interface PageShellProps {
 
 export function PageShell({ title, description, controls }: PageShellProps) {
   return (
-    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+    <div className={`flex flex-col gap-4 sm:flex-row sm:justify-between ${description ? "sm:items-start" : "sm:items-center"}`}>
       <div className="min-w-0 space-y-1">
-        <h2 className="text-2xl font-bold tracking-tight">{title}</h2>
+        <h2 data-page-title className="text-2xl font-bold tracking-tight">{title}</h2>
         {description && (
           <p className="text-sm text-[var(--color-muted-foreground)]">{description}</p>
         )}

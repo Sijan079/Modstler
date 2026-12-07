@@ -1,4 +1,6 @@
+pub mod ai;
 pub mod categories;
+pub mod categorize;
 pub mod change_plan;
 pub mod community;
 pub mod crash;

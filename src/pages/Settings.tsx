@@ -1,16 +1,6 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import {
-  Database,
-  FileArchive,
-  FolderOpen,
-  History,
-  Heart,
-  Save,
-  SearchCheck,
-  Tags,
-} from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { FolderOpen, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThemedSelect } from "@/components/ui/themed-select";
 import { Input } from "@/components/ui/input";
@@ -20,13 +10,25 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageShell } from "@/components/layout/PageShell";
 import { useSettings, useSaveSettings } from "@/hooks/useSettings";
+import { AiSettings } from "@/components/settings/AiSettings";
+import { useSessionPageState } from "@/hooks/useSessionPageState";
 import { api } from "@/lib/api";
 import type { AppSettings } from "@/lib/types";
+
+const TABS = [
+  { value: "folders", label: "Folders" },
+  { value: "scans", label: "Scans" },
+  { value: "exports", label: "Exports" },
+  { value: "ai", label: "AI" },
+  { value: "app", label: "App" },
+] as const;
+type SettingsTab = (typeof TABS)[number]["value"];
 
 export function SettingsPage() {
   const { data: settings, isLoading } = useSettings();
   const saveMutation = useSaveSettings();
   const [form, setForm] = useState<AppSettings | null>(null);
+  const [tab, setTab] = useSessionPageState<SettingsTab>("settings.tab", "folders");
 
   useEffect(() => {
     if (settings) setForm(settings);
@@ -58,53 +60,35 @@ export function SettingsPage() {
     <div className="space-y-5">
       <PageShell
         title="Settings"
-        description="App settings"
+        controls={
+          <Button onClick={() => saveMutation.mutate(form)} disabled={saveMutation.isPending}>
+            <Save className="h-4 w-4" />
+            {saveMutation.isPending ? "Saving..." : "Save Settings"}
+          </Button>
+        }
       />
 
-      <div className="grid gap-5 xl:grid-cols-[1fr_1fr]">
-        <SettingsSection
-          icon={FolderOpen}
-          title="Workspace Defaults"
-          description="Default folders."
-        >
+      <div className="flex gap-2 border-b border-[var(--color-border)]" role="group" aria-label="Settings sections">
+        {TABS.map((item) => <Button key={item.value} variant="ghost" aria-pressed={tab === item.value} className={tab === item.value ? "rounded-none border-b-2 border-[var(--color-primary)]" : "rounded-none text-[var(--color-muted-foreground)]"} onClick={() => setTab(item.value)}>{item.label}</Button>)}
+      </div>
+
+      <div key={tab} className="modly-panel-content-enter">
+        {tab === "folders" && <SettingsSection>
           <PathField
-            label="Minecraft Directory (.minecraft)"
+            label="Minecraft folder"
             value={form.minecraftDir ?? ""}
             onBrowse={() => pickDir("minecraftDir")}
             onChange={(value) => updateForm("minecraftDir", value || null)}
           />
           <PathField
-            label="Default Instances Directory"
+            label="Instances folder"
             value={form.instancesDir ?? ""}
             onBrowse={() => pickDir("instancesDir")}
             onChange={(value) => updateForm("instancesDir", value || null)}
           />
-        </SettingsSection>
+        </SettingsSection>}
 
-        <SettingsSection
-          icon={FileArchive}
-          title="Export Defaults"
-          description="Export folders."
-        >
-          <PathField
-            label="Modpack ZIP Export Folder"
-            value={form.exportModpackDir ?? ""}
-            onBrowse={() => pickDir("exportModpackDir")}
-            onChange={(value) => updateForm("exportModpackDir", value || null)}
-          />
-          <PathField
-            label="Modlist Report Export Folder"
-            value={form.exportModlistDir ?? ""}
-            onBrowse={() => pickDir("exportModlistDir")}
-            onChange={(value) => updateForm("exportModlistDir", value || null)}
-          />
-        </SettingsSection>
-
-        <SettingsSection
-          icon={SearchCheck}
-          title="Scan & Preload"
-          description="Automatic scans."
-        >
+        {tab === "scans" && <SettingsSection>
           <ToggleRow
             label="Preload new instances"
             detail="Scan after creating an instance."
@@ -118,26 +102,43 @@ export function SettingsPage() {
             checked={form.autoScanAfterModAdd}
             onCheckedChange={(checked) => updateForm("autoScanAfterModAdd", checked)}
           />
-        </SettingsSection>
-
-        <SettingsSection
-          icon={Heart}
-          title="Pack Health"
-          description="Check behavior."
-        >
+          <Separator />
           <ToggleRow
-            label="Refresh after scans"
-            detail="Run Pack Health after scans."
+            label="Refresh Pack Health after scans"
             checked={form.autoAuditAfterScan}
             onCheckedChange={(checked) => updateForm("autoAuditAfterScan", checked)}
           />
-        </SettingsSection>
+        </SettingsSection>}
 
-        <SettingsSection
-          icon={FolderOpen}
-          title="Window"
-          description="Startup window mode."
-        >
+        {tab === "exports" && <SettingsSection>
+          <PathField
+            label="Modpack ZIP export folder"
+            value={form.exportModpackDir ?? ""}
+            onBrowse={() => pickDir("exportModpackDir")}
+            onChange={(value) => updateForm("exportModpackDir", value || null)}
+          />
+          <PathField
+            label="Modlist report export folder"
+            value={form.exportModlistDir ?? ""}
+            onBrowse={() => pickDir("exportModlistDir")}
+            onChange={(value) => updateForm("exportModlistDir", value || null)}
+          />
+          <Separator />
+          <ToggleRow
+            label="Include disabled mods in exports"
+            checked={form.includeDisabledModsInExports}
+            onCheckedChange={(checked) =>
+              updateForm("includeDisabledModsInExports", checked)
+            }
+          />
+        </SettingsSection>}
+
+        {/* The Off / Gemini / Ollama choice for AI features lands here. */}
+        {tab === "ai" && <SettingsSection>
+          <AiSettings form={form} onChange={updateForm} />
+        </SettingsSection>}
+
+        {tab === "app" && <SettingsSection>
           <div className="space-y-2">
             <Label>Launch mode</Label>
             <ThemedSelect
@@ -152,28 +153,7 @@ export function SettingsPage() {
               options={[{ value: "maximized", label: "Maximized" }, { value: "fullscreen", label: "Fullscreen" }, { value: "windowed", label: "Windowed" }]}
             />
           </div>
-        </SettingsSection>
-
-        <SettingsSection
-          icon={Tags}
-          title="Catalog & Reports"
-          description="Export options."
-        >
-          <ToggleRow
-            label="Include disabled mods in exports"
-            detail="Include disabled mods."
-            checked={form.includeDisabledModsInExports}
-            onCheckedChange={(checked) =>
-              updateForm("includeDisabledModsInExports", checked)
-            }
-          />
-        </SettingsSection>
-
-        <SettingsSection
-          icon={Database}
-          title="Logs & Data"
-          description="Local data."
-        >
+          <Separator />
           <UtilityButton
             icon={FolderOpen}
             label="Open app data folder"
@@ -182,23 +162,7 @@ export function SettingsPage() {
               await api.files.openInExplorer(appDataDir);
             }}
           />
-          <div className="flex items-start gap-3 rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/25 p-3">
-            <History className="mt-0.5 h-4 w-4 text-[var(--color-primary)]" />
-            <div>
-              <p className="text-sm font-medium">Activity history</p>
-              <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">
-                Visible on Dashboard and Logs.
-              </p>
-            </div>
-          </div>
-        </SettingsSection>
-      </div>
-
-      <div className="flex justify-end">
-        <Button onClick={() => saveMutation.mutate(form)} disabled={saveMutation.isPending}>
-          <Save className="h-4 w-4" />
-          {saveMutation.isPending ? "Saving..." : "Save Settings"}
-        </Button>
+        </SettingsSection>}
       </div>
     </div>
   );
@@ -207,38 +171,16 @@ export function SettingsPage() {
 function SettingsSkeleton() {
   return (
     <div aria-busy="true" aria-label="Loading settings" className="space-y-5">
-      <div className="space-y-2"><Skeleton className="h-8 w-32" /><Skeleton className="h-4 w-24" /></div>
-      <div className="grid gap-5 xl:grid-cols-2">
-        {Array.from({ length: 4 }, (_, index) => (
-          <Card key={index}><CardHeader><Skeleton className="h-5 w-40" /><Skeleton className="h-3 w-24" /></CardHeader><CardContent className="space-y-4"><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-2/3" /></CardContent></Card>
-        ))}
-      </div>
+      <Skeleton className="h-8 w-32" />
+      <Skeleton className="h-10 w-96" />
+      <div className="space-y-4"><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-full" /><Skeleton className="h-9 w-2/3" /></div>
     </div>
   );
 }
 
-function SettingsSection({
-  icon: Icon,
-  title,
-  description,
-  children,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  title: string;
-  description: string;
-  children: React.ReactNode;
-}) {
+function SettingsSection({ children }: { children: React.ReactNode }) {
   return (
-    <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Icon className="h-4 w-4 text-[var(--color-primary)]" />
-          {title}
-        </CardTitle>
-        <p className="text-sm text-[var(--color-muted-foreground)]">{description}</p>
-      </CardHeader>
-      <CardContent className="space-y-4">{children}</CardContent>
-    </Card>
+    <div className="space-y-4">{children}</div>
   );
 }
 
@@ -273,7 +215,7 @@ function ToggleRow({
   onCheckedChange,
 }: {
   label: string;
-  detail: string;
+  detail?: string;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
 }) {
@@ -281,7 +223,7 @@ function ToggleRow({
     <div className="flex items-center justify-between gap-4">
       <div>
         <p className="text-sm font-medium">{label}</p>
-        <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">{detail}</p>
+        {detail && <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">{detail}</p>}
       </div>
       <Switch checked={checked} onCheckedChange={onCheckedChange} />
     </div>

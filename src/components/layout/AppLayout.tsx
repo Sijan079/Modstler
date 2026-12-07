@@ -11,18 +11,21 @@ import { ConfigScanToast } from "@/components/configs/ConfigScanToast";
 import { InstanceLoadToast } from "@/components/instances/InstanceLoadToast";
 import { InstanceFileToast } from "@/components/instances/InstanceFileToast";
 import { ExportZipToast } from "@/components/instances/ExportZipToast";
+import { PackProfileToast } from "@/components/instances/PackProfileToast";
 import { WaitingWorkersToast } from "@/components/workers/WaitingWorkersToast";
 import { RecommendModsToast } from "@/components/scout/RecommendModsToast";
+import { InterruptedChangeToast } from "@/components/mods/InterruptedChangeToast";
 
 export function AppLayout() {
   const { pathname } = useLocation();
   return (
     <div className="flex h-screen overflow-hidden bg-[var(--color-background)]">
       <Sidebar />
-      <main className="flex-1 overflow-auto p-6">
+      <main className="flex-1 overflow-auto p-8">
         <Outlet />
       </main>
       <div className={`pointer-events-none fixed bottom-4 right-4 z-[100] flex-col items-end gap-3 ${pathname === "/workers" ? "hidden" : "flex"}`}>
+        <InterruptedChangeToast />
         <ModUpdateToast />
         <ModDeletionToast />
         <ModScanToast />
@@ -35,6 +38,7 @@ export function AppLayout() {
         <InstanceLoadToast />
         <InstanceFileToast />
         <ExportZipToast />
+        <PackProfileToast />
         <WaitingWorkersToast />
       </div>
     </div>

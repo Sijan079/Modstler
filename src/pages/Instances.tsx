@@ -1,14 +1,14 @@
-import { useMemo, useState } from "react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, Info, Loader2, Menu, Plus, Import, XCircle } from "lucide-react";
+import { ChevronRight, FolderOpen, Info, Loader2, Package, Plus, Import, SearchX, XCircle } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
+
 import { PageShell } from "@/components/layout/PageShell";
 import { PageSearchBar } from "@/components/layout/PageSearchBar";
 import { PageToolbar } from "@/components/layout/PageToolbar";
 import { ExportZipDialog } from "@/components/instances/ExportZipDialog";
-import { InstanceCard } from "@/components/instances/InstanceCard";
-import { InstancePackProfile } from "@/components/instances/InstancePackProfile";
+import { InstanceDetailPanel } from "@/components/instances/InstanceDetailPanel";
 import { InstanceEditDialog } from "@/components/instances/InstanceEditDialog";
 import { InstanceFilters } from "@/components/instances/InstanceFilters";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,6 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Progress } from "@/components/ui/progress";
@@ -37,6 +36,7 @@ import { startInstanceExportZipJob } from "@/store/export-zip-job";
 import { api } from "@/lib/api";
 import { buildExportDefaultPath } from "@/lib/export-paths";
 import { getResolvedConfigPath } from "@/lib/instance-paths";
+import { formatLoader } from "@/lib/utils";
 import type {
   ExportInstanceZipInput,
   Instance,
@@ -48,6 +48,8 @@ type ImportProgressState =
   | { active: false; current: 0; total: 0; fileName: ""; error: null }
   | { active: true; current: number; total: number; fileName: string; error: null }
   | { active: true; current: number; total: number; fileName: string; error: string };
+
+const rowGrid = "grid grid-cols-[16px_minmax(0,2fr)_72px_96px_112px_16px] items-center gap-4 px-6";
 
 const SHARED_INSTANCE_QUERY_KEYS = [["instances"], ["logs"]] as const;
 
@@ -98,6 +100,20 @@ export function InstancesPage() {
     [instances, instanceSearch, loaderFilter, versionFilter]
   );
   const selectedInstance = instances.find((instance) => instance.id === selectedInstanceId) ?? null;
+  // Keep the last instance on screen briefly after deselecting, so the side panel can slide out.
+  // Closing the panel only hides it here; the instance stays selected for the rest of the app.
+  const [panelHidden, setPanelHidden] = useState(false);
+  const shownInstance = panelHidden ? null : selectedInstance;
+  const [panelInstance, setPanelInstance] = useState(shownInstance);
+  const panelShown = shownInstance !== null && panelInstance !== null;
+  useEffect(() => {
+    if (shownInstance) {
+      setPanelInstance(shownInstance);
+      return;
+    }
+    const timer = window.setTimeout(() => setPanelInstance(null), 200);
+    return () => window.clearTimeout(timer);
+  }, [shownInstance]);
 
   const updateMutation = useMutation({
     mutationFn: (input: UpdateInstanceInput) => api.instances.update(input),
@@ -327,24 +343,16 @@ export function InstancesPage() {
       <PageShell
         title="Instances"
         controls={
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild>
-              <Button variant="ghost" className="bg-transparent hover:bg-transparent data-[state=open]:text-[var(--color-primary)]" aria-label="Instance actions">
-                <Menu aria-hidden="true" className="h-4 w-4" />
-                Actions
-              </Button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content align="end" sideOffset={6} className="modly-dropdown-motion z-50 w-48 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)]">
-                <DropdownMenu.Item disabled={importProgress.active || instanceLoadRunning} onSelect={() => setShowCreate(true)} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-sm px-3 py-2 text-sm outline-none data-[highlighted]:text-[var(--color-primary)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50">
-                  <Plus aria-hidden="true" className="h-4 w-4" />New Instance
-                </DropdownMenu.Item>
-                <DropdownMenu.Item disabled={importProgress.active} onSelect={() => void handleImport()} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-sm px-3 py-2 text-sm outline-none data-[highlighted]:text-[var(--color-primary)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50">
-                  <Import aria-hidden="true" className="h-4 w-4" />Import ZIP
-                </DropdownMenu.Item>
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
+          <>
+            <Button variant="outline" disabled={importProgress.active} onClick={() => void handleImport()}>
+              <Import aria-hidden="true" className="h-4 w-4" />
+              Import ZIP
+            </Button>
+            <Button disabled={importProgress.active || instanceLoadRunning} onClick={() => setShowCreate(true)}>
+              <Plus aria-hidden="true" className="h-4 w-4" />
+              New instance
+            </Button>
+          </>
         }
       />
 
@@ -436,48 +444,62 @@ export function InstancesPage() {
       {isLoading ? (
         <InstanceGridSkeleton />
       ) : filtered.length === 0 ? (
-        <Card>
-          <CardContent className="flex h-48 flex-col items-center justify-center gap-2 p-6">
-            <p className="text-[var(--color-muted-foreground)]">
-              {instances.length > 0
-                ? "No instances match your search or filters"
-                : "No instances yet"}
-            </p>
-            {instances.length === 0 ? (
-              <Button onClick={() => setShowCreate(true)}>
-                <Plus className="h-4 w-4" />
-                Create instance
-              </Button>
-            ) : (
-              <Button variant="outline" onClick={() => { setInstanceSearch(""); setLoaderFilter("all"); setVersionFilter(""); }}>
-                Clear filters
-              </Button>
-            )}
-          </CardContent>
-        </Card>
+        instances.length === 0
+          ? <EmptyState framed icon={FolderOpen} title="No instances." action={<Button onClick={() => setShowCreate(true)}><Plus className="h-4 w-4" />Create instance</Button>} />
+          : <EmptyState framed icon={SearchX} title="No matches." action={<Button variant="outline" onClick={() => { setInstanceSearch(""); setLoaderFilter("all"); setVersionFilter(""); }}>Clear filters</Button>} />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filtered.map((instance) => (
-            <InstanceCard
-              key={instance.id}
-              instance={instance}
-              selected={selectedInstanceId === instance.id}
-              fileJobRunning={instanceFileRunning}
-              onClick={() => {
-                setSelectedInstance(instance.id);
-              }}
-              onEdit={() => setEditingInstance(instance)}
-              onExport={() => setPendingExportInstance(instance)}
-              onOpenFolder={() => api.files.openInExplorer(instance.gameDir)}
-              onDuplicate={() => { startDuplicateInstanceJob(instance, queryClient); }}
-              onDelete={() => {
-                confirmDelete(instance);
-              }}
-            />
-          ))}
+        <div className="flex items-start">
+          <section className="min-w-0 flex-1 overflow-x-auto rounded-sm border border-[var(--color-border)] bg-[var(--color-card)]">
+            <div className={`${rowGrid} h-12 border-b border-[var(--color-border)] text-xs font-medium text-[var(--color-muted-foreground)]`}>
+              <span />
+              <span>Name</span>
+              <span>Game</span>
+              <span>Loader</span>
+              <span>Updated</span>
+              <span />
+            </div>
+            {filtered.map((instance) => {
+              const selected = selectedInstanceId === instance.id;
+              return (
+                <button
+                  key={instance.id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => { setSelectedInstance(instance.id); setPanelHidden(false); }}
+                  className={`${rowGrid} relative h-14 w-full border-b border-[var(--color-border)] text-left text-sm last:border-b-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-ring)] ${selected ? "bg-[var(--color-secondary)]" : "hover:bg-[var(--color-secondary)]/60"}`}
+                >
+                  {selected && <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5 bg-[var(--color-primary)]" />}
+                  <Package aria-hidden="true" className={`h-4 w-4 ${selected ? "text-[var(--color-primary)]" : "text-[var(--color-muted-foreground)]"}`} />
+                  <span className="truncate font-medium">{instance.name}</span>
+                  <span className="tabular-nums">{instance.mcVersion ?? "-"}</span>
+                  <span>{formatLoader(instance.loader)}</span>
+                  <span className="truncate text-[var(--color-muted-foreground)]">{new Date(instance.updatedAt).toLocaleDateString()}</span>
+                  <ChevronRight aria-hidden="true" className="h-4 w-4 text-[var(--color-muted-foreground)]" />
+                </button>
+              );
+            })}
+          </section>
+          <div
+            inert={!panelShown}
+            className={`grid shrink-0 transition-[grid-template-columns,opacity,margin] duration-200 ease-out motion-reduce:transition-none ${panelShown ? "ml-6 grid-cols-[1fr] opacity-100" : "ml-0 grid-cols-[0fr] opacity-0"}`}
+          >
+            <div className="min-w-0 overflow-hidden">
+              {panelInstance && (
+                <InstanceDetailPanel
+                  className="w-[360px]"
+                  instance={panelInstance}
+                  fileJobRunning={instanceFileRunning}
+                  onEdit={() => setEditingInstance(panelInstance)}
+                  onExport={() => setPendingExportInstance(panelInstance)}
+                  onDuplicate={() => { startDuplicateInstanceJob(panelInstance, queryClient); }}
+                  onDelete={() => confirmDelete(panelInstance)}
+                  onClose={() => setPanelHidden(true)}
+                />
+              )}
+            </div>
+          </div>
         </div>
       )}
-      {selectedInstance && <InstancePackProfile instanceId={selectedInstance.id} instanceName={selectedInstance.name} />}
       <ConfirmDialog
         open={pendingDeleteInstance !== null}
         title="Delete Instance"
@@ -547,20 +569,13 @@ export function InstancesPage() {
 }
 function InstanceGridSkeleton() {
   return (
-    <div aria-busy="true" aria-label="Loading instances" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {Array.from({ length: 6 }, (_, index) => (
-        <Card key={index}>
-          <CardHeader className="pb-2">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-3">
-                <Skeleton className="h-10 w-10" />
-                <div className="space-y-2"><Skeleton className="h-4 w-28" /><Skeleton className="h-3 w-20" /></div>
-              </div>
-              <Skeleton className="h-6 w-14" />
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4"><Skeleton className="h-3 w-32" /><div className="flex gap-2"><Skeleton className="h-8 w-8" /><Skeleton className="h-8 w-8" /><Skeleton className="h-8 w-8" /></div></CardContent>
-        </Card>
+    <div aria-busy="true" aria-label="Loading instances" className="rounded-sm border border-[var(--color-border)] bg-[var(--color-card)]">
+      {Array.from({ length: 5 }, (_, index) => (
+        <div key={index} className="flex h-14 items-center gap-4 border-b border-[var(--color-border)] px-6 last:border-b-0">
+          <Skeleton className="h-4 w-4" />
+          <Skeleton className="h-4 w-48" />
+          <Skeleton className="ml-auto h-4 w-24" />
+        </div>
       ))}
     </div>
   );

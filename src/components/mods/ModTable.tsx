@@ -1,5 +1,6 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { ChevronLeft, ChevronRight, Copy, Eye, EyeOff, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Eye, EyeOff, PackageOpen, SearchX, Trash2 } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PlatformLinkButton } from "@/components/ui/platform-link-button";
@@ -60,6 +61,7 @@ interface ModTableProps {
   onSelectionChange?: (modId: string, selected: boolean) => void;
   onSelectAll?: (selected: boolean) => void;
   loading?: boolean;
+  onClearFilters?: () => void;
 }
 
 export function ModTable({
@@ -79,6 +81,7 @@ export function ModTable({
   selectedModIds = [],
   onSelectionChange,
   onSelectAll,
+  onClearFilters,
   loading,
 }: ModTableProps) {
   const tableRef = useRef<HTMLTableElement>(null);
@@ -148,14 +151,9 @@ export function ModTable({
     const filteredOut = totalCount > 0;
     return (
       <div className="overflow-visible rounded-lg border border-[var(--color-border)]">
-        <div className="flex h-48 flex-col items-center justify-center gap-2 text-[var(--color-muted-foreground)]">
-          <p>{filteredOut ? "No mods match your search or filters" : "No mods found"}</p>
-          <p className="text-xs">
-            {filteredOut
-              ? "Try clearing search or filters above"
-              : "Drop .jar files into the mods folder or scan"}
-          </p>
-        </div>
+        {filteredOut
+          ? <EmptyState icon={SearchX} title="No matches." action={onClearFilters && <Button variant="outline" onClick={onClearFilters}>Clear filters</Button>} />
+          : <EmptyState icon={PackageOpen} title="No mods." />}
         {footer}
       </div>
     );
@@ -245,22 +243,20 @@ export function ModTable({
               </td>
               <td className="overflow-hidden px-4 py-3">
                 {mod.metadata?.loader ? (
-                  <Badge variant="outline" className="max-w-full">
-                    <span className="truncate">{formatLoader(mod.metadata.loader)}</span>
-                  </Badge>
+                  <span className="block truncate">{formatLoader(mod.metadata.loader)}</span>
                 ) : (
                   "-"
                 )}
               </td>
               <td className="overflow-hidden px-4 py-3">
                 {mod.metadata?.side && mod.metadata.side !== "unknown" ? (
-                  <Badge variant="outline">
+                  <span>
                     {mod.metadata.side === "client"
                       ? "Client"
                       : mod.metadata.side === "server"
                         ? "Server"
                         : "Both"}
-                  </Badge>
+                  </span>
                 ) : (
                   <span className="text-[var(--color-muted-foreground)]">-</span>
                 )}

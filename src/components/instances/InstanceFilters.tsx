@@ -63,7 +63,7 @@ export function InstanceFilters({ instances, loader, version, onLoaderChange, on
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={6} className="modly-dropdown-motion z-50 max-h-72 w-[min(18rem,calc(100vw-2rem))] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)] outline-none">
+        <DropdownMenu.Content align="end" sideOffset={6} className="modly-dropdown-motion z-50 max-h-72 w-[min(18rem,calc(100vw-2rem))] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 shadow-xl shadow-black/35 outline-none">
           <FilterGroup label="Loader" value={loader} onChange={(value) => onLoaderChange(value as LoaderType | "all")} expanded={openSection === "loader"} onToggle={() => toggleSection("loader")} options={loaders.map((value) => ({ value, label: value === "all" ? "All loaders" : formatLoader(value) }))} />
           <FilterGroup label="Version" value={version} onChange={onVersionChange} expanded={openSection === "version"} onToggle={() => toggleSection("version")} options={versionOptions} />
           {showClear && <DropdownMenu.Item onSelect={onClear} className="mt-3 flex min-h-9 cursor-pointer items-center gap-2 border-t border-[var(--color-border)] px-2 pt-3 text-sm text-[var(--color-muted-foreground)] outline-none data-[highlighted]:text-[var(--color-primary)]"><X aria-hidden="true" className="h-4 w-4" />Clear all</DropdownMenu.Item>}

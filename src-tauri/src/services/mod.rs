@@ -9,5 +9,6 @@ pub mod providers;
 pub mod scanner;
 pub mod scout;
 pub mod scout_scoring;
+pub mod suggestion_reconcile;
 pub mod updates;
 pub mod zip_service;

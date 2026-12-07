@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Modly",
-  "version": "1.4.0",
+  "productName": "Modstler",
+  "version": "1.5.0",
   "identifier": "com.modpack.manager",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Modly",
+        "title": "Modstler",
         "width": 1280,
         "height": 800,
         "minWidth": 960,

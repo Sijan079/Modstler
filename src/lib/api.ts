@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { PackHealthResult, SavedPackHealthCheck } from "./pack-health";
+import type { StateMod } from "./pack-history";
+import type { CategorySuggestion, NewCategoryProposal } from "./new-categories";
 import type {
+  ScoutFeedback,
+  RequirementVersions,
   AppSettings,
   CreateInstanceInput,
   ExportInstanceZipInput,
@@ -59,6 +63,7 @@ export const api = {
   crash: {
     analyze: (instanceId: string, sourcePath: string) => invoke<CrashAnalysis>("analyze_crash_report", { instanceId, sourcePath }),
     latest: (instanceId: string) => invoke<CrashAnalysis | null>("get_latest_crash_analysis", { instanceId }),
+    latestReport: (instanceId: string) => invoke<{ path: string; modifiedAt: string } | null>("find_latest_crash_report", { instanceId }),
     validate: (instanceId: string, fingerprintKey: string) => invoke<boolean>("validate_crash_analysis", { instanceId, fingerprintKey }),
     community: (instanceId: string, fingerprintKey: string) => invoke<CommunitySearchResult>("search_crash_community", { instanceId, fingerprintKey }),
   },
@@ -77,9 +82,23 @@ export const api = {
     backups: (instanceId: string) => invoke<ChangeBackup[]>("list_mod_change_backups", { instanceId }),
     restore: (instanceId: string, backupId: string) => invoke<ChangeRestoreResult>("restore_mod_change", { instanceId, backupId }),
   },
+  categorize: {
+    fromHistory: (instanceId: string) => invoke<{ existing: CategorySuggestion[]; proposals: NewCategoryProposal[] }>("suggest_categories_from_history", { instanceId }),
+    suggest: (instanceId: string, modIds: string[]) => invoke<CategorySuggestion[]>("suggest_mod_categories", { instanceId, modIds }),
+    proposeNew: (instanceId: string, modIds: string[]) => invoke<NewCategoryProposal[]>("propose_new_categories", { instanceId, modIds }),
+    attempted: (instanceId: string) => invoke<string[]>("list_categorize_attempted", { instanceId }),
+    apply: (instanceId: string, assignments: Array<{ modId: string; categoryId?: string; newCategory?: string }>, newCategories: Array<{ name: string; color: string }>) =>
+      invoke<number>("apply_mod_categories", { instanceId, assignments, newCategories }),
+  },
+  ai: {
+    keyStatus: () => invoke<{ gemini: "app" | "environment" | "none" }>("get_ai_key_status"),
+    saveGeminiKey: (key: string) => invoke<void>("save_gemini_api_key", { key }),
+    clearGeminiKey: () => invoke<void>("clear_gemini_api_key"),
+  },
   scout: {
     listDecisions: (targetId: string) => invoke<ScoutRecommendationDecision[]>("list_scout_recommendation_decisions", { targetId }),
-    setDecision: (targetId: string, projectId: string, decision: "rejected" | "clear") => invoke<void>("set_scout_recommendation_decision", { targetId, projectId, decision }),
+    setDecision: (targetId: string, projectId: string, decision: ScoutFeedback | "clear", title = "", categories: string[] = []) =>
+      invoke<void>("set_scout_recommendation_decision", { targetId, projectId, decision, title, categories }),
     listTargets: () => invoke<ScoutTarget[]>("list_scout_targets"),
     createTarget: (path: string, name?: string | null) =>
       invoke<ScoutTarget>("create_scout_target", { input: { path, name: name ?? null } }),
@@ -120,10 +139,10 @@ export const api = {
       invoke<void>("delete_instance", { id, deleteFiles, jobId }),
     duplicate: (id: string, newName: string, newGameDir: string, jobId: string) =>
       invoke<Instance>("duplicate_instance", { id, newName, newGameDir, jobId }),
-    exportZip: (input: ExportInstanceZipInput) =>
-      invoke<void>("export_instance_zip", { input }),
-    exportModsZip: (input: ExportModsZipInput) =>
-      invoke<void>("export_mods_zip", { input }),
+    exportZip: (input: ExportInstanceZipInput, jobId: string) =>
+      invoke<void>("export_instance_zip", { input, jobId }),
+    exportModsZip: (input: ExportModsZipInput, jobId: string) =>
+      invoke<void>("export_mods_zip", { input, jobId }),
     importZip: (name: string, archivePath: string, destParent: string) =>
       invoke<Instance>("import_instance_zip", { name, archivePath, destParent }),
     backup: (instanceId: string, outputPath: string) =>
@@ -145,6 +164,10 @@ export const api = {
       invoke<SavedPackHealthCheck | null>("get_latest_pack_health_check", { instanceId }),
     healthSave: (instanceId: string, result: PackHealthResult) =>
       invoke<SavedPackHealthCheck>("save_pack_health_check", { instanceId, result }),
+    healthyState: (instanceId: string) =>
+      invoke<{ instanceId: string; savedAt: string; mods: StateMod[] } | null>("get_healthy_state", { instanceId }),
+    saveHealthyState: (instanceId: string, mods: StateMod[]) =>
+      invoke<{ instanceId: string; savedAt: string; mods: StateMod[] }>("save_healthy_state", { instanceId, mods }),
     truthRelationships: (instanceId: string, filePath: string) =>
       invoke<ModTruthRelationships>("get_mod_truth_relationships", { instanceId, filePath }),
     parse: (filePath: string) =>
@@ -155,6 +178,8 @@ export const api = {
       invoke<void>("set_mod_deletion_mark", { instanceId, modIds, marked }),
     deleteSuggestion: (id: string) =>
       invoke<void>("delete_mod_suggestion", { id }),
+    reconcileSuggestions: (instanceId: string) =>
+      invoke<{ suggestionId: string; suggestionName: string; modFileName: string; matchedBy: string }[]>("reconcile_mod_suggestions", { instanceId }),
     exportHtml: (input: ExportModListInput) =>
       invoke<void>("export_mod_list_html", { input }),
     updateMetadata: (input: UpdateModMetadataInput) =>
@@ -217,6 +242,8 @@ export const api = {
       invoke<UpdateRow>("check_update_target", { input }),
     confirmMatch: (input: ConfirmUpdateMatchInput) =>
       invoke<void>("confirm_update_match", { input }),
+    requirementVersions: (instanceId: string, modId: string, projectId: string | null, dependentVersionId: string | null) =>
+      invoke<RequirementVersions | null>("find_requirement_versions", { instanceId, modId, projectId, dependentVersionId }),
     listSuggestionVersions: (
       suggestionId: string,
       gameVersion?: string | null,

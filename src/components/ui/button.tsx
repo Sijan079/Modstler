@@ -9,7 +9,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "bg-[var(--color-primary)] text-[var(--color-primary-foreground)] hover:opacity-90",
+          "bg-[var(--color-primary-button)] text-[var(--color-primary-button-foreground)] hover:opacity-90",
         secondary:
           "bg-[var(--color-secondary)] text-[var(--color-secondary-foreground)] hover:opacity-90",
         outline:
@@ -19,10 +19,10 @@ const buttonVariants = cva(
           "bg-[var(--color-destructive)] text-white hover:opacity-90",
       },
       size: {
-        default: "h-9 px-4 py-2",
+        default: "h-10 px-4 py-2",
         sm: "h-8 rounded-md px-3 text-xs",
         lg: "h-10 rounded-md px-8",
-        icon: "h-9 w-9",
+        icon: "h-10 w-10",
       },
     },
     defaultVariants: {

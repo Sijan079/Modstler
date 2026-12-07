@@ -20,6 +20,15 @@ pub struct AppSettings {
     /// Reserved for future CurseForge integration
     pub curseforge_enabled: bool,
     pub launch_window_mode: String,
+    /// AI features, each usable only while an AI provider is connected.
+    #[serde(default = "enabled")]
+    pub ai_pack_profiles: bool,
+    #[serde(default = "enabled")]
+    pub ai_auto_categorize: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -40,6 +49,8 @@ impl Default for AppSettings {
             modrinth_enabled: false,
             curseforge_enabled: false,
             launch_window_mode: "maximized".to_string(),
+            ai_pack_profiles: true,
+            ai_auto_categorize: true,
         }
     }
 }

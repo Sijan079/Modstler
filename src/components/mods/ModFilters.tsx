@@ -109,7 +109,7 @@ export function ModFilters({
         <DropdownMenu.Content
           align="end"
           sideOffset={6}
-          className="modly-dropdown-motion z-50 max-h-72 w-[min(18rem,calc(100vw-2rem))] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)] outline-none"
+          className="modly-dropdown-motion z-50 max-h-72 w-[min(18rem,calc(100vw-2rem))] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 shadow-xl shadow-black/35 outline-none"
         >
           <div>
             <FilterGroup label="Status" value={filters.status} onValueChange={(value) => onChange({ ...filters, status: value as ModStatusFilter })} expanded={openSection === "status"} onToggle={() => toggleSection("status")} options={[{ value: "all", label: "All mods" }, { value: "enabled", label: "Enabled" }, { value: "disabled", label: "Disabled" }]} />

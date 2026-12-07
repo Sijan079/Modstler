@@ -13,8 +13,8 @@ function createJob(api) {
   const source = readFileSync(new URL("../src/store/export-zip-job.ts", import.meta.url), "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
-  const modules = { zustand: { create }, "@/lib/api": { api }, "@/store/worker-scheduler": { routeWorker: ({ start }) => start(), workerResources: () => [] } };
-  runInNewContext(code, { exports, require: (id) => modules[id] });
+  const modules = { zustand: { create }, "@tauri-apps/api/event": { listen: async () => () => {} }, "@/lib/api": { api }, "@/store/worker-scheduler": { routeWorker: ({ start }) => start(), workerResources: () => [] } };
+  runInNewContext(code, { exports, require: (id) => modules[id], crypto });
   const invalidated = [];
   const queryClient = { invalidateQueries: async ({ queryKey }) => { invalidated.push(queryKey[0]); } };
   return { ...exports, queryClient, invalidated };
@@ -40,6 +40,8 @@ test("instance ZIP stays running until archive creation finishes", async () => {
   assert.equal(job.useExportZipJob.getState().visible, true);
   assert.equal(job.startInstanceExportZipJob(instance, input, job.queryClient), false);
 
+  // The job subscribes to progress events before it starts the export.
+  while (!finishExport) await new Promise((resolve) => setImmediate(resolve));
   finishExport();
   await waitForCompletion(job.useExportZipJob);
   assert.equal(job.useExportZipJob.getState().status, "success");

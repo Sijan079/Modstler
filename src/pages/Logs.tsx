@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FileSearch } from "lucide-react";
+import { FileSearch, FolderOpen, History } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { ListSkeleton, Skeleton } from "@/components/ui/skeleton";
 import { PageShell } from "@/components/layout/PageShell";
 import { CrashResult, CommunityResults } from "@/components/crash/CrashInvestigationResult";
 import { Card, CardContent } from "@/components/ui/card";
@@ -100,8 +101,8 @@ export function LogsPage() {
         </div>
         {analysisError && <Card><CardContent className="pt-5 text-sm" role="alert">Could not analyze this file: {analysisError} Select a valid report and try again.</CardContent></Card>}
         {analyzing ? <p role="status" aria-busy="true" className="text-sm text-[var(--color-muted-foreground)]">Reading the report and checking the local pack...</p> : !instance ?
-          <Card><CardContent className="pt-5 text-sm">Add an instance before investigating a crash.</CardContent></Card> :
-          loadingSaved ? <p role="status" className="text-sm text-[var(--color-muted-foreground)]">Loading saved investigation...</p> :
+          <EmptyState framed icon={FolderOpen} title="No instances." /> :
+          loadingSaved ? <ListSkeleton rows={3} /> :
           savedError ? <Card><CardContent className="flex flex-wrap items-center gap-3 pt-5 text-sm" role="alert">Could not load the saved investigation. <Button variant="outline" onClick={() => void reloadSaved()}>Try again</Button></CardContent></Card> :
           analysis ? <>{checkingSnapshot && <p role="status" className="text-sm">Checking whether this saved analysis matches the current pack...</p>}
             {snapshotError && <p role="alert" className="text-sm">Could not verify this saved analysis. Choose the report again before using its actions.</p>}
@@ -115,7 +116,7 @@ export function LogsPage() {
               {community?.fingerprint === analysis.fingerprint && <CommunityResults result={community} analysis={analysis} current={analysisCurrent === true} />}
             </section>
           </> :
-          <Card><CardContent className="pt-5 text-sm text-[var(--color-muted-foreground)]">No saved investigation for this instance. Choose a Minecraft crash report or latest.log to begin.</CardContent></Card>}
+          <EmptyState framed icon={FileSearch} title="No crash report analyzed." />}
       </section>
 
       <section aria-labelledby="activity-heading" className="space-y-3">
@@ -127,9 +128,7 @@ export function LogsPage() {
           {isLoading ? (
             <LogSkeleton />
           ) : weeklyLogs.length === 0 ? (
-            <p className="p-4 text-[var(--color-muted-foreground)]">
-              No activity in the last 7 days
-            </p>
+            <EmptyState icon={History} title="No activity this week." />
           ) : (
             <div className="divide-y divide-[var(--color-border)] font-mono text-xs">
               {weeklyLogs.map((log) => (

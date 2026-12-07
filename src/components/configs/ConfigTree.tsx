@@ -1,4 +1,6 @@
-import { ChevronRight, FileCode, Folder } from "lucide-react";
+import { ChevronRight, FileCode, Folder, SearchX } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
+
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -19,9 +21,7 @@ export function ConfigTree({
 }: ConfigTreeProps) {
   if (nodes.length === 0) {
     return (
-      <div className="p-4 text-sm text-[var(--color-muted-foreground)]">
-        {searchActive ? "No config files match your search." : "No config files found."}
-      </div>
+      searchActive ? <EmptyState icon={SearchX} title="No matches." /> : <EmptyState icon={FileCode} title="No config files." />
     );
   }
 

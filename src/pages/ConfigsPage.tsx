@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, CircleAlert, Loader2, RefreshCw, Save } from "lucide-react";
+import { CircleAlert, Loader2, RefreshCw } from "lucide-react";
 import { PageShell } from "@/components/layout/PageShell";
 import { PageSearchBar } from "@/components/layout/PageSearchBar";
 import { Button } from "@/components/ui/button";
 import { ThemedSelect } from "@/components/ui/themed-select";
-import { Tooltip } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
 import { ConfigEditor } from "@/components/configs/ConfigEditor";
@@ -114,40 +113,27 @@ export default function ConfigsPage() {
           <span className="flex min-w-0 items-center gap-3">
             <ThemedSelect appearance="heading" value={instanceId ?? ""} onValueChange={(value) => setSelectedInstance(value || null)} aria-label="Select instance" placeholder="Select instance" options={instances.map((instance) => ({ value: instance.id, label: instance.name }))} />
             {selectedInstance && (
-              <Tooltip content={saveStatus}>
-                <span role="status" aria-label={saveStatus} className="relative inline-flex h-5 w-5 shrink-0 items-center justify-center text-[var(--color-muted-foreground)]">
-                  {hasFailedSave ? (
-                    <CircleAlert aria-hidden="true" className="h-4 w-4 text-[var(--color-destructive)]" />
-                  ) : hasPendingSave ? (
-                    <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />
-                  ) : (
-                    <>
-                      <Save aria-hidden="true" className="h-4 w-4" />
-                      <Check aria-hidden="true" className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[var(--color-background)] text-[var(--color-primary)]" strokeWidth={3} />
-                    </>
-                  )}
-                </span>
-              </Tooltip>
+              <span role="status" className={`flex shrink-0 items-center gap-1.5 text-sm ${hasFailedSave ? "text-[var(--color-destructive)]" : "text-[var(--color-muted-foreground)]"}`}>
+                {hasFailedSave ? <><CircleAlert aria-hidden="true" className="h-4 w-4" />Autosave failed</>
+                  : hasPendingSave ? <><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />Saving…</>
+                  : <span className="sr-only">{saveStatus}</span>}
+              </span>
             )}
           </span>
         }
         controls={
-          <Tooltip content="Scan config files">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={!selectedInstance || isScanningConfigs || scanJob.status === "running"}
-              onClick={() => { if (selectedInstance) startConfigScanJob(selectedInstance.id, selectedInstance.name); }}
-              aria-label="Scan config files"
-            >
-              <RefreshCw className="h-4 w-4" />
-            </Button>
-          </Tooltip>
+          <Button
+            type="button"
+            disabled={!selectedInstance || isScanningConfigs || scanJob.status === "running"}
+            onClick={() => { if (selectedInstance) startConfigScanJob(selectedInstance.id, selectedInstance.name); }}
+          >
+            <RefreshCw className={`h-4 w-4 ${isScanningConfigs || scanJob.status === "running" ? "animate-spin motion-reduce:animate-none" : ""}`} />
+            Scan configs
+          </Button>
         }
       />
 
-      <div className="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-card)]">
+      <div className="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-sm border border-[var(--color-border)] bg-[var(--color-card)]">
         <aside className="flex min-h-0 flex-col overflow-hidden border-r border-[var(--color-border)]">
           <div className="shrink-0 border-b border-[var(--color-border)] px-4 py-3">
             <PageSearchBar
@@ -174,7 +160,7 @@ export default function ConfigsPage() {
             <ConfigEditor filePath={activeTabPath} />
           ) : (
             <div className="flex flex-1 items-center justify-center text-sm text-[var(--color-muted-foreground)]">
-              Select a config file to view or edit.
+              No file open.
             </div>
           )}
         </main>

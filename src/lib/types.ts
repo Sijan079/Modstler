@@ -272,6 +272,22 @@ export interface ChangeBackup {
   newMod: ModFile | null;
 }
 
+export interface RequirementVersionOption {
+  versionId: string;
+  versionNumber: string;
+  versionType: string;
+  downloadUrl: string;
+  fileName: string;
+  expectedSha256: string | null;
+  releaseDate: string;
+}
+
+export interface RequirementVersions {
+  projectId: string;
+  title: string;
+  versions: RequirementVersionOption[];
+}
+
 export interface ChangeRestoreResult {
   instanceId: string;
   backupId: string;
@@ -375,6 +391,8 @@ export interface AppSettings {
   modrinthEnabled: boolean;
   curseforgeEnabled: boolean;
   launchWindowMode: "maximized" | "fullscreen" | "windowed";
+  aiPackProfiles: boolean;
+  aiAutoCategorize: boolean;
 }
 
 export interface LogEntry {
@@ -600,7 +618,7 @@ export interface CandidateSearchResult {
 
 export interface Recommendation {
   candidate: CandidateMod;
-  fit: { label: string; reason: string; matchingCategories: string[]; matchingGoalTerms: string[] };
+  fit: { label: string; reason: string; matchingCategories: string[]; matchingGoalTerms: string[]; likedCategory?: string | null };
   availability: "matched" | "none" | "unknown";
   versionEvidence: CandidateVersionEvidence | null;
   evidenceWarning: string | null;
@@ -671,10 +689,15 @@ export interface CandidateDependency {
   dependencyType: string;
 }
 
+/** "seen" means shown earlier and skipped: it only moves the mod down. */
+export type ScoutFeedback = "liked" | "installed" | "disliked" | "seen";
+
 export interface ScoutRecommendationDecision {
   targetId: string;
   projectId: string;
-  decision: "rejected";
+  decision: ScoutFeedback;
+  title: string;
+  categories: string[];
   updatedAt: string;
 }
 

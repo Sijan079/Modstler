@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-export function Tooltip({ content, children, align = "center", className = "" }: { content: string; children: ReactNode; align?: "center" | "end"; className?: string }) {
+export function Tooltip({ content, children, align = "center", className = "" }: { content: string; children: ReactNode; align?: "center" | "end" | "right"; className?: string }) {
   const triggerRef = useRef<HTMLSpanElement>(null);
   const tooltipRef = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -11,6 +11,10 @@ export function Tooltip({ content, children, align = "center", className = "" }:
     if (!triggerRef.current || !tooltipRef.current) return;
     const trigger = triggerRef.current.getBoundingClientRect();
     const tooltip = tooltipRef.current.getBoundingClientRect();
+    if (align === "right") {
+      setPosition({ left: trigger.right + 8, top: Math.max(8, trigger.top + (trigger.height - tooltip.height) / 2) });
+      return;
+    }
     const desiredLeft = align === "end" ? trigger.right - tooltip.width : trigger.left + (trigger.width - tooltip.width) / 2;
     const left = Math.max(8, Math.min(desiredLeft, window.innerWidth - tooltip.width - 8));
     const above = trigger.top - tooltip.height - 8;

@@ -3,8 +3,8 @@ use tauri::command;
 use crate::models::mod_metadata::{ModFile, UpdateModMetadataInput};
 use crate::models::updates::{
     CheckUpdateTargetInput, ConfirmUpdateMatchInput, ModrinthProjectDetails,
-    ModrinthProjectSummary, SavedUpdateCheck, SuggestionVersionOption, UpdateItemType, UpdateRow,
-    UpdateTarget,
+    ModrinthProjectSummary, RequirementVersions, SavedUpdateCheck, SuggestionVersionOption,
+    UpdateItemType, UpdateRow, UpdateTarget,
 };
 use crate::services::updates::{extract_modrinth_project_id, UpdateService};
 use crate::state::with_state;
@@ -175,6 +175,41 @@ pub async fn confirm_update_match(input: ConfirmUpdateMatchInput) -> Result<(), 
             .map_err(|e| e.to_string())?;
         Ok(())
     })
+}
+
+/// Versions of a mod that another update requires, for this instance's game version and loader.
+/// `project_id` is the installed mod's project when known; otherwise the project is found from the
+/// requiring version's Modrinth dependencies or the mod ID itself.
+#[command]
+pub async fn find_requirement_versions(
+    instance_id: String,
+    mod_id: String,
+    project_id: Option<String>,
+    dependent_version_id: Option<String>,
+) -> Result<Option<RequirementVersions>, String> {
+    let instance = with_state(|state| {
+        state
+            .db
+            .get_instance(&instance_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Instance not found".to_string())
+    })?;
+    let service = UpdateService::default();
+    let project = match project_id {
+        Some(id) => Some((id.clone(), mod_id.clone())),
+        None => service
+            .requirement_project(&mod_id, dependent_version_id.as_deref())
+            .await
+            .map_err(|e| e.to_string())?,
+    };
+    let Some((project_id, title)) = project else {
+        return Ok(None);
+    };
+    let versions = service
+        .requirement_versions(&project_id, instance.mc_version.as_deref(), Some(instance.loader.as_str()))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Some(RequirementVersions { project_id, title, versions }))
 }
 
 #[command]

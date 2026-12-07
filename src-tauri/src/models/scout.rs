@@ -169,6 +169,9 @@ pub struct PackFit {
     pub reason: String,
     pub matching_categories: Vec<String>,
     pub matching_goal_terms: Vec<String>,
+    /// A category of mods the player liked before, when that moved this pick up.
+    #[serde(default)]
+    pub liked_category: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,7 +199,13 @@ pub struct CandidateDependency {
 pub struct ScoutRecommendationDecision {
     pub target_id: String,
     pub project_id: String,
+    /// "liked", "installed", "disliked", or "seen" (shown earlier and skipped).
     pub decision: String,
+    #[serde(default)]
+    pub title: String,
+    /// The mod's Modrinth categories when the decision was made, so taste can be learned offline.
+    #[serde(default)]
+    pub categories: Vec<String>,
     pub updated_at: String,
 }
 

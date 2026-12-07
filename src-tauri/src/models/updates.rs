@@ -106,6 +106,28 @@ pub struct SuggestionVersionOption {
     pub release_date: String,
 }
 
+/// A downloadable version of a mod another update requires, newest first.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequirementVersionOption {
+    pub version_id: String,
+    pub version_number: String,
+    /// "release", "beta" or "alpha".
+    pub version_type: String,
+    pub download_url: String,
+    pub file_name: String,
+    pub expected_sha256: Option<String>,
+    pub release_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequirementVersions {
+    pub project_id: String,
+    pub title: String,
+    pub versions: Vec<RequirementVersionOption>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModrinthProjectSummary {

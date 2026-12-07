@@ -5,9 +5,10 @@ import { api } from "@/lib/api";
 import { acquireModChangeJob, releaseModChangeJob, useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { routeWorker, workerResources } from "@/store/worker-scheduler";
 import { startPackHealthJob } from "@/store/pack-health-job";
+import { autoCategorize, describeMods } from "@/lib/auto-categorize";
 
 type ScanStatus = "idle" | "running" | "success" | "error" | "cancelled";
-type ScanPhase = "scanning" | "links" | "snapshot";
+type ScanPhase = "scanning" | "links" | "snapshot" | "categorizing";
 
 interface ScanJobState {
   status: ScanStatus;
@@ -17,6 +18,10 @@ interface ScanJobState {
   processed: number;
   total: number;
   currentMod: string;
+  /** Mods given a category by the last scan's categorizing step. */
+  categorized: number;
+  /** Why categorizing was skipped or failed; the scan itself still succeeded. */
+  categorizeError: string | null;
   error: string | null;
   cancelRequested: boolean;
   minimized: boolean;
@@ -33,6 +38,8 @@ export const useModScanJob = create<ScanJobState>((set, get) => ({
   processed: 0,
   total: 0,
   currentMod: "",
+  categorized: 0,
+  categorizeError: null,
   error: null,
   cancelRequested: false,
   minimized: false,
@@ -41,7 +48,7 @@ export const useModScanJob = create<ScanJobState>((set, get) => ({
     const job = get();
     if (job.status === "running" && !job.cancelRequested) {
       set({ cancelRequested: true });
-      if (job.jobId) void api.mods.cancelScan(job.jobId);
+      if (job.jobId && job.phase !== "categorizing") void api.mods.cancelScan(job.jobId);
     }
   },
   toggleMinimized: () => set((job) => ({ minimized: !job.minimized })),
@@ -50,7 +57,7 @@ export const useModScanJob = create<ScanJobState>((set, get) => ({
 function runModScanJob(instanceId: string, queryClient: QueryClient): boolean {
   if (!acquireModChangeJob("scan")) return false;
   const jobId = crypto.randomUUID();
-  useModScanJob.setState({ status: "running", visible: true, jobId, phase: "scanning", processed: 0, total: 0, currentMod: "", error: null, cancelRequested: false, minimized: false });
+  useModScanJob.setState({ status: "running", visible: true, jobId, phase: "scanning", processed: 0, total: 0, currentMod: "", categorized: 0, categorizeError: null, error: null, cancelRequested: false, minimized: false });
 
   void (async () => {
     let unlisten: (() => void) | undefined;
@@ -62,6 +69,24 @@ function runModScanJob(instanceId: string, queryClient: QueryClient): boolean {
       await api.mods.scan(instanceId, jobId);
       void queryClient.invalidateQueries({ queryKey: ["mods", instanceId] });
       const settings = await api.settings.get();
+      const keys = await api.ai.keyStatus().catch(() => null);
+      // Categorizing is the scan's last step. Its failure never fails the scan.
+      if (settings.aiAutoCategorize && keys && keys.gemini !== "none" && !useModScanJob.getState().cancelRequested) {
+        useModScanJob.setState({ phase: "categorizing", processed: 0, total: 0, currentMod: "" });
+        try {
+          const result = await autoCategorize(instanceId, {
+            onBatch: (names, processed, total) => useModScanJob.setState({ currentMod: describeMods(names), processed, total }),
+            stopped: () => useModScanJob.getState().cancelRequested,
+          });
+          // Stop during this step keeps the finished scan; only categorizing is cut short.
+          if (result === null) useModScanJob.setState({ categorizeError: "Categorizing stopped" });
+          else useModScanJob.setState({ categorized: result.categorized, categorizeError: result.error && `Categorizing failed: ${result.error}` });
+          void queryClient.invalidateQueries({ queryKey: ["categories", instanceId] });
+        } catch (cause) {
+          useModScanJob.setState({ categorizeError: `Categorizing failed: ${cause}` });
+          void api.updates.log(instanceId, "error", `Categorizing failed: ${cause}`).catch(() => {});
+        }
+      }
       if (settings.autoAuditAfterScan && !useModScanJob.getState().cancelRequested) {
         const instance = await api.instances.get(instanceId);
         if (instance) startPackHealthJob(instance, queryClient);

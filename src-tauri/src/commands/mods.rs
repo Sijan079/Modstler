@@ -14,14 +14,15 @@ use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::models::mod_metadata::{
-    BulkUpdateModMetadataInput, LoaderKind, ModFile, ModIntegrityAudit, ModIntegrityAuditStatus,
+    BulkUpdateModMetadataInput, LoaderKind, ModFile, ModMetadata, ModIntegrityAudit, ModIntegrityAuditStatus,
     ModIntegrityReport, ModIntegrityStatus, ModRelationshipGraph, ModRelationshipsForMod, ModSide,
     ModSuggestion, UpdateModMetadataInput, UpdateModRelationshipInput, UpsertModSuggestionInput,
 };
-use crate::models::pack_truth::SavedPackHealthCheck;
+use crate::models::pack_truth::{SavedHealthyState, SavedPackHealthCheck};
 use crate::models::updates::UpdateMatchConfidence;
 use crate::services::change_plan::refresh_pack_truth_snapshot;
 use crate::services::hash_service::{hash_file, hash_file_sha512};
+use crate::services::suggestion_reconcile::{match_installed, modrinth_project_key, InstalledSuggestion};
 use crate::services::mod_parser::{
     fallback_metadata, mod_homepage, parse_mod_jar, parse_mod_jar_for_loader,
     parse_mod_jar_observed_for_loader,
@@ -163,6 +164,16 @@ pub async fn get_latest_pack_health_check(instance_id: String) -> Result<Option<
 }
 
 #[command]
+pub async fn save_healthy_state(instance_id: String, mods: serde_json::Value) -> Result<SavedHealthyState, String> {
+    with_state(|state| state.db.save_healthy_state(&instance_id, &mods).map_err(|error| error.to_string()))
+}
+
+#[command]
+pub async fn get_healthy_state(instance_id: String) -> Result<Option<SavedHealthyState>, String> {
+    with_state(|state| state.db.get_healthy_state(&instance_id).map_err(|error| error.to_string()))
+}
+
+#[command]
 pub async fn save_pack_health_check(instance_id: String, result: serde_json::Value) -> Result<SavedPackHealthCheck, String> {
     with_state(|state| state.db.save_pack_health_check(&instance_id, &result).map_err(|error| error.to_string()))
 }
@@ -294,6 +305,13 @@ pub async fn scan_instance_mods(
                         {
                             Some(saved.clone())
                         }
+                        (Some(parsed), saved) => Some(carry_saved_modrinth_link(
+                            parsed.clone(),
+                            saved,
+                            hash_sha256.is_some()
+                                && existing.as_ref().and_then(|m| m.hash_sha256.as_ref())
+                                    == hash_sha256.as_ref(),
+                        )),
                         _ => parsed,
                     }
                 };
@@ -369,7 +387,7 @@ pub async fn scan_instance_mods(
                         .unwrap_or_default(),
                 };
 
-                state.db.upsert_mod(&mod_file).map_err(|e| e.to_string())?;
+                state.db.upsert_mod_because(&mod_file, "a mod scan").map_err(|e| e.to_string())?;
                 let saved = state
                     .db
                     .get_mod_by_path(&instance_id, &file_path)
@@ -451,7 +469,7 @@ pub async fn scan_instance_mods(
             let _ = with_state(|state| {
                 state
                     .db
-                    .upsert_mod(mod_file)
+                    .upsert_mod_because(mod_file, "a mod scan")
                     .map_err(|error| error.to_string())
             });
         }
@@ -482,7 +500,18 @@ pub async fn scan_instance_mods(
             .iter()
             .map(|(_, hash)| hash.clone())
             .collect::<Vec<_>>();
-        if let Ok(versions) = modrinth.versions_by_file_hashes(&hashes).await {
+        let lookup = modrinth.versions_by_file_hashes(&hashes).await;
+        if let Err(error) = &lookup {
+            let message = format!("Modrinth lookup failed during mod scan; saved links were kept: {error}");
+            let _ = with_state(|state| {
+                let instance_name = state.db.get_instance(&instance_id).ok().flatten().map(|instance| instance.name);
+                state
+                    .db
+                    .append_log("warning", &message, instance_name.as_deref())
+                    .map_err(|error| error.to_string())
+            });
+        }
+        if let Ok(versions) = lookup {
             if flag.load(Ordering::Relaxed) {
                 return Err("Scan canceled".to_string());
             }
@@ -545,7 +574,7 @@ pub async fn scan_instance_mods(
                 let _ = with_state(|state| {
                     state
                         .db
-                        .upsert_mod(mod_file)
+                        .upsert_mod_because(mod_file, "a mod scan")
                         .map_err(|error| error.to_string())
                 });
             }
@@ -1110,7 +1139,7 @@ pub async fn reset_mod_metadata(mod_id: String) -> Result<ModFile, String> {
             metadata,
             ..existing
         };
-        state.db.upsert_mod(&updated).map_err(|e| e.to_string())?;
+        state.db.upsert_mod_because(&updated, "a metadata reset").map_err(|e| e.to_string())?;
         let saved = state
             .db
             .get_mod_by_id(&mod_id)
@@ -1157,6 +1186,62 @@ pub async fn list_mod_suggestions(instance_id: String) -> Result<Vec<ModSuggesti
         }
         Ok(suggestions.into_iter().filter(|suggestion| !installed.contains(&suggestion.id)).collect())
     })
+}
+
+/// Saved suggestions that are already installed, matched by Modrinth project (from links or
+/// file hashes), mod ID or exact name. Nothing is removed here; the user confirms first.
+#[command]
+pub async fn reconcile_mod_suggestions(instance_id: String) -> Result<Vec<InstalledSuggestion>, String> {
+    let (suggestions, mods) = with_state(|state| {
+        Ok::<_, String>((
+            state.db.list_mod_suggestions(&instance_id).map_err(|e| e.to_string())?,
+            state.db.list_mods(&instance_id).map_err(|e| e.to_string())?,
+        ))
+    })?;
+    let mut mod_projects: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut suggestion_projects: HashMap<String, HashSet<String>> = HashMap::new();
+    for mod_file in &mods {
+        let url = mod_file.metadata.as_ref().and_then(|m| m.modrinth_url.clone()).or_else(|| mod_file.source_url.clone());
+        if let Some(key) = url.as_deref().and_then(modrinth_project_key) {
+            mod_projects.entry(mod_file.id.clone()).or_default().insert(key);
+        }
+    }
+    for suggestion in &suggestions {
+        let url = suggestion.source_url.clone().or_else(|| suggestion.metadata.as_ref().and_then(|m| m.modrinth_url.clone()));
+        if let Some(key) = url.as_deref().and_then(modrinth_project_key) {
+            suggestion_projects.entry(suggestion.id.clone()).or_default().insert(key);
+        }
+    }
+
+    // Online evidence is best effort: without it, matching falls back to mod ID and name.
+    let service = UpdateService::default();
+    let paths: Vec<(String, PathBuf)> = mods.iter().map(|m| (m.id.clone(), PathBuf::from(&m.file_path))).collect();
+    let hashes = tauri::async_runtime::spawn_blocking(move || {
+        paths.into_iter().filter_map(|(id, path)| hash_file_sha512(&path).ok().map(|hash| (hash, id))).collect::<HashMap<_, _>>()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let hash_list: Vec<String> = hashes.keys().cloned().collect();
+    if let Ok(found) = service.versions_by_file_hashes(&hash_list).await {
+        for (hash, version) in found {
+            if let Some(id) = hashes.get(&hash) {
+                mod_projects.entry(id.clone()).or_default().insert(version.project_id.to_ascii_lowercase());
+            }
+        }
+    }
+    // Links may hold a slug on one side and an ID on the other; add both forms everywhere.
+    let keys: Vec<String> = mod_projects.values().chain(suggestion_projects.values()).flatten().cloned().collect::<HashSet<_>>().into_iter().collect();
+    if let Ok(pairs) = service.project_id_slugs(&keys).await {
+        let aliases: Vec<HashSet<String>> = pairs.into_iter().map(|(id, slug)| HashSet::from([id.to_ascii_lowercase(), slug.to_ascii_lowercase()])).collect();
+        for set in mod_projects.values_mut().chain(suggestion_projects.values_mut()) {
+            for alias in &aliases {
+                if !set.is_disjoint(alias) {
+                    set.extend(alias.iter().cloned());
+                }
+            }
+        }
+    }
+    Ok(match_installed(&suggestions, &mods, &mod_projects, &suggestion_projects))
 }
 
 #[command]
@@ -1573,4 +1658,66 @@ fn modrinth_search_url(name: &str) -> String {
         .replace('?', "%3F")
         .replace('=', "%3D");
     format!("https://modrinth.com/discover/mods?q={encoded}")
+}
+
+/// A rescan re-reads metadata from the JAR, which never contains the Modrinth link. Keep the link,
+/// installed version and side found by an earlier hash lookup while the file is unchanged, so a
+/// failed lookup on this scan cannot erase them.
+fn carry_saved_modrinth_link(
+    mut parsed: ModMetadata,
+    saved: Option<&ModMetadata>,
+    same_file: bool,
+) -> ModMetadata {
+    let Some(saved) = saved.filter(|_| same_file) else {
+        return parsed;
+    };
+    if parsed.modrinth_url.is_none() {
+        parsed.modrinth_url = saved.modrinth_url.clone();
+    }
+    if parsed.installed_modrinth_version_id.is_none() {
+        parsed.installed_modrinth_version_id = saved.installed_modrinth_version_id.clone();
+    }
+    if matches!(parsed.side, ModSide::Unknown) {
+        parsed.side = saved.side.clone();
+    }
+    parsed
+}
+
+#[cfg(test)]
+mod carry_saved_modrinth_link_tests {
+    use super::*;
+
+    fn metadata(url: Option<&str>, side: ModSide) -> ModMetadata {
+        ModMetadata {
+            name: "Sodium".into(),
+            version: "1.0".into(),
+            authors: Vec::new(),
+            modrinth_url: url.map(str::to_string),
+            dependencies: Vec::new(),
+            loader: LoaderKind::Fabric,
+            side,
+            mod_id: Some("sodium".into()),
+            provided_mod_ids: Vec::new(),
+            installed_modrinth_version_id: url.map(|_| "v1".to_string()),
+            customized: false,
+            name_is_fallback: false,
+        }
+    }
+
+    #[test]
+    fn keeps_saved_link_when_file_is_unchanged() {
+        let saved = metadata(Some("https://modrinth.com/project/AANobbMI"), ModSide::Client);
+        let kept = carry_saved_modrinth_link(metadata(None, ModSide::Unknown), Some(&saved), true);
+        assert_eq!(kept.modrinth_url.as_deref(), Some("https://modrinth.com/project/AANobbMI"));
+        assert_eq!(kept.installed_modrinth_version_id.as_deref(), Some("v1"));
+        assert!(matches!(kept.side, ModSide::Client));
+    }
+
+    #[test]
+    fn drops_saved_link_when_file_changed() {
+        let saved = metadata(Some("https://modrinth.com/project/AANobbMI"), ModSide::Client);
+        let fresh = carry_saved_modrinth_link(metadata(None, ModSide::Unknown), Some(&saved), false);
+        assert!(fresh.modrinth_url.is_none());
+        assert!(fresh.installed_modrinth_version_id.is_none());
+    }
 }

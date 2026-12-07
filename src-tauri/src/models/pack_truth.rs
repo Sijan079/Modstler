@@ -20,6 +20,15 @@ pub struct SavedPackHealthCheck {
     pub result: Value,
 }
 
+/// The mods of the last pack state with no health errors.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedHealthyState {
+    pub instance_id: String,
+    pub saved_at: String,
+    pub mods: Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObservedMod {

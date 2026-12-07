@@ -1,16 +1,21 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { RefreshCw, ScanSearch, TriangleAlert } from "lucide-react";
+import { FolderOpen, ThumbsUp, Lightbulb, RefreshCw, ScanSearch, TriangleAlert, UserRoundPen } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
+import { CardGridSkeleton, TableSkeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { PageShell } from "@/components/layout/PageShell";
 import { ThemedSelect } from "@/components/ui/themed-select";
 import { ScoutRecommendations } from "@/components/scout/ScoutRecommendations";
 import { useInstances } from "@/hooks/useInstances";
-import { useModSuggestions, useUpsertModSuggestion } from "@/hooks/useMods";
+import { useMods, useModSuggestions, useUpsertModSuggestion } from "@/hooks/useMods";
+import { RequirementReviewDialog } from "@/components/mods/ChangePlanDialog";
+import { resolveFixes } from "@/lib/update-requirements";
 import { useCreateScoutInstanceTarget, useScoutAnalysis, useScoutPackProfile, useScoutRecommendations, useScoutTargets, useSearchScoutCandidates } from "@/hooks/useScout";
-import type { Recommendation } from "@/lib/types";
+import type { Recommendation, ScoutFeedback } from "@/lib/types";
+import { ScoutFeedbackDialog } from "@/components/scout/ScoutFeedbackDialog";
 import { api } from "@/lib/api";
 import { isScoutAnalysisCurrent } from "@/lib/scout-evidence";
 import { parseModSourceUrl } from "@/lib/mod-source-url";
@@ -42,6 +47,19 @@ export function ScoutPage() {
     queryKey: ["scout-decisions", targetId], enabled: !!targetId,
     queryFn: () => targetId ? api.scout.listDecisions(targetId) : [],
   });
+  const rated = useMemo(() => decisions.filter((item) => item.decision !== "seen"), [decisions]);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const setFeedback = async (projectId: string, decision: ScoutFeedback | "clear", recommendation?: Recommendation) => {
+    if (!targetId) return;
+    setActionError(null);
+    try {
+      await api.scout.setDecision(targetId, projectId, decision, recommendation?.candidate.title, recommendation?.candidate.categories);
+    } catch (error) {
+      setActionError(String(error));
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: ["scout-decisions", targetId] });
+    }
+  };
   const { data: savedAnalysis = null, isLoading: analysisLoading } = useScoutAnalysis(targetId);
   const { data: savedRecommendations = null } = useScoutRecommendations(targetId);
   const { data: profile = null, isLoading: profileLoading } = useScoutPackProfile(targetId);
@@ -95,6 +113,9 @@ export function ScoutPage() {
     candidateSearch.mutate({ targetId, query: candidateQuery.trim() });
   };
 
+  const { data: installedMods = [] } = useMods(selectedInstance?.id ?? null);
+  const [installing, setInstalling] = useState<Recommendation | null>(null);
+  const [suggestionActions, setSuggestionActions] = useState<HTMLDivElement | null>(null);
   const addToSuggestions = async (recommendation: Recommendation) => {
     if (!selectedTarget?.instanceId) return;
     const { candidate } = recommendation;
@@ -116,6 +137,7 @@ export function ScoutPage() {
         modIdField: candidate.slug,
         categoryIds: [],
       });
+      await setFeedback(candidate.projectId, "liked", recommendation);
     } catch (error) {
       setActionError(String(error));
     } finally {
@@ -135,11 +157,16 @@ export function ScoutPage() {
           placeholder="Select instance"
           options={instances.map((instance) => ({ value: instance.id, label: instance.name }))}
         />}
-        controls={
+        controls={activeTab === "suggestions" && selectedTarget ? <div ref={setSuggestionActions} className="flex flex-wrap items-center gap-2" /> :
+          <div className="flex flex-wrap items-center gap-2">
+          {rated.length > 0 && <Button variant="ghost" className="border border-[var(--color-border)] bg-transparent hover:border-[var(--color-primary)] hover:bg-transparent hover:text-[var(--color-primary)]" onClick={() => setFeedbackOpen(true)}>
+            <ThumbsUp aria-hidden="true" className="h-4 w-4" />Feedback {rated.length}
+          </Button>}
           <Button onClick={() => { if (targetId && selectedInstance && startRecommendModsJob(targetId, selectedInstance, recommendationResult?.recommendations ?? [], queryClient)) candidateSearch.reset(); }} disabled={!targetId || !selectedInstance || !profile || recommending}>
             {recommending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <ScanSearch className="h-4 w-4" />}
             {recommending ? "Finding mods..." : "Recommend Mods"}
           </Button>
+          </div>
         }
       />
 
@@ -150,8 +177,9 @@ export function ScoutPage() {
         <Button variant="ghost" aria-pressed={activeTab === "recommendations"} className={activeTab === "recommendations" ? "rounded-none border-b-2 border-[var(--color-primary)]" : "rounded-none text-[var(--color-muted-foreground)]"} onClick={() => setActiveTab("recommendations")}>Recommendations</Button>
         <Button variant="ghost" aria-pressed={activeTab === "suggestions"} className={activeTab === "suggestions" ? "rounded-none border-b-2 border-[var(--color-primary)]" : "rounded-none text-[var(--color-muted-foreground)]"} onClick={() => setActiveTab("suggestions")}>Suggestions ({suggestions.length})</Button>
       </div>}
-      {activeTab === "suggestions" && selectedTarget ? <Suspense fallback={<Card><CardContent className="p-5 text-sm text-[var(--color-muted-foreground)]">Loading suggestions…</CardContent></Card>}><SavedSuggestions key={selectedTarget.id} embedded /></Suspense> : selectedTarget && !profile && !profileLoading ? (
-        <Card><CardContent className="flex flex-wrap items-center justify-between gap-4 p-5 text-sm"><p>A pack must have a profile before Discover can tailor its recommendations. Create one for this instance first.</p><Button variant="outline" asChild><Link to="/instances">Open Instances</Link></Button></CardContent></Card>
+      <div key={activeTab} className="modly-panel-content-enter">
+      {activeTab === "suggestions" && selectedTarget ? <Suspense fallback={<TableSkeleton columns={5} />}><SavedSuggestions key={selectedTarget.id} embedded actionsSlot={suggestionActions} /></Suspense> : selectedTarget && !profile && !profileLoading ? (
+        <EmptyState framed icon={UserRoundPen} title="No pack profile." action={<Button variant="outline" asChild><Link to="/instances">Open Instances</Link></Button>} />
       ) : analysis ? (
             <ScoutRecommendations
               query={candidateQuery}
@@ -167,14 +195,31 @@ export function ScoutPage() {
               instance={selectedInstance}
               decisions={decisions}
               savedProjects={suggestedProjects}
-              truthError={truthError ?? (analysisCurrent === false ? "The pack changed since the last recommendation scan. Choose Recommend Mods to refresh it." : null)}
+              truthError={truthError ? `Couldn't read your installed mods: ${String(truthError)}` : analysisCurrent === false ? "Your mods changed. Click Recommend Mods to rescan." : null}
               canSave={!!selectedTarget?.instanceId && analysisCurrent === true}
               addingProjectId={addingProjectId}
               onSave={addToSuggestions}
+              onInstall={setInstalling}
+              onFeedback={(recommendation, decision) => void setFeedback(recommendation.candidate.projectId, decision, recommendation)}
             />
       ) : selectedTarget && !analysis && !analysisLoading ? (
-        <Card><CardContent className="p-8 text-center text-sm text-[var(--color-muted-foreground)]">Choose <strong>Recommend Mods</strong> to scan installed content and find mods that fit this pack's profile.</CardContent></Card>
+        <EmptyState framed icon={Lightbulb} title="No recommendations yet." />
+      ) : targetsLoading || profileLoading || analysisLoading ? (
+        <CardGridSkeleton />
+      ) : instances.length === 0 ? (
+        <EmptyState framed icon={FolderOpen} title="No instances." action={<Button variant="outline" asChild><Link to="/instances">Open Instances</Link></Button>} />
       ) : null}
+      </div>
+      {installing && selectedInstance && <RequirementReviewDialog
+        title={`Install ${installing.candidate.title}`}
+        confirmLabel="Install"
+        instance={selectedInstance}
+        updateRows={[]}
+        resolve={async (io, onProgress, projectByModFileId) => resolveFixes(selectedInstance, await api.mods.truth(selectedInstance.id), [{ kind: "add", projectId: installing.candidate.projectId, slug: installing.candidate.slug, title: installing.candidate.title }], installedMods, io, onProgress, projectByModFileId)}
+        onStarted={() => void setFeedback(installing.candidate.projectId, "installed", installing)}
+        onClose={() => setInstalling(null)}
+      />}
+      {feedbackOpen && <ScoutFeedbackDialog decisions={rated} onClear={(projectId) => void setFeedback(projectId, "clear")} onClose={() => setFeedbackOpen(false)} />}
     </div>
   );
 }

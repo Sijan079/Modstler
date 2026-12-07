@@ -16,7 +16,6 @@ import {
   Plus,
   RefreshCw,
   Trash2,
-  Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -121,7 +120,6 @@ function ModsWorkspace({
   const [modSearch, setModSearch] = useSessionPageState("mods.search", "");
   const [filters, setFilters] = useSessionPageState<ModListFilters>("mods.filters", defaultFilters);
   const [page, setPage] = useState(1);
-  const [dragOver, setDragOver] = useState(false);
   const [editingMod, setEditingMod] = useState<ModFile | null>(null);
   const [linkedNotice, setLinkedNotice] = useState<string | null>(null);
   const [selectedModIds, setSelectedModIds] = useState<string[]>([]);
@@ -383,7 +381,7 @@ function ModsWorkspace({
             <div className="relative">
               <Button
                 variant="ghost"
-                className={toolsOpen ? "bg-transparent text-[var(--color-primary)] hover:bg-transparent" : "bg-transparent hover:bg-transparent"}
+                className={`border border-[var(--color-border)] bg-transparent hover:bg-transparent ${toolsOpen ? "border-[var(--color-primary)] text-[var(--color-primary)]" : "hover:border-[var(--color-primary)]"}`}
                 onClick={() => setToolsOpen((open) => !open)}
                 disabled={!instanceId}
                 aria-expanded={toolsOpen}
@@ -398,7 +396,7 @@ function ModsWorkspace({
                 aria-hidden={!toolsOpen}
                 inert={!toolsOpen}
                 data-state={toolsOpen ? "open" : "closed"}
-                className="modly-tools-menu absolute right-0 top-11 z-40 w-56 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)]"
+                className="modly-tools-menu absolute right-0 top-11 z-40 w-56 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1"
               >
                   <ToolMenuItem icon={Plus} label="Add Mods" onClick={handleAddMods} />
                   <ToolMenuItem
@@ -481,61 +479,41 @@ function ModsWorkspace({
         ) : undefined}
       />
 
-      <div
-        className={`rounded-lg border-2 border-dashed p-2 transition-colors ${
-          dragOver
-            ? "border-[var(--color-primary)] bg-[var(--color-primary)]/5"
-            : "border-[var(--color-border)]"
-        }`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragOver(true);
+      <ModTable
+        onClearFilters={clearSearchAndFilters}
+        mods={pageMods}
+        totalCount={mods.length}
+        filteredCount={filteredMods.length}
+        page={currentPage}
+        pageSize={modsPageSize}
+        pageCount={pageCount}
+        onPageChange={setPage}
+        loading={isLoading}
+        onEdit={setEditingMod}
+        onToggle={(modId, enabled) => {
+          if (instanceId) {
+            toggleMutation.mutate({ instanceId, modId, enabled });
+          }
         }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOver(false);
+        onDelete={confirmDeleteMod}
+        deleting={deletionRunning}
+        onCopy={copyMod}
+        copyDisabled={instances.length < 2}
+        selectedModIds={selectedModIds}
+        onSelectionChange={(modId, selected) => {
+          setSelectedModIds((current) =>
+            selected ? [...new Set([...current, modId])] : current.filter((id) => id !== modId)
+          );
         }}
-      >
-        <div className="mb-2 flex items-center justify-center gap-2 py-3 text-sm text-[var(--color-muted-foreground)]">
-          <Upload className="h-4 w-4" />
-          Drop .jar files here
-        </div>
-        <ModTable
-          mods={pageMods}
-          totalCount={mods.length}
-          filteredCount={filteredMods.length}
-          page={currentPage}
-          pageSize={modsPageSize}
-          pageCount={pageCount}
-          onPageChange={setPage}
-          loading={isLoading}
-          onEdit={setEditingMod}
-          onToggle={(modId, enabled) => {
-            if (instanceId) {
-              toggleMutation.mutate({ instanceId, modId, enabled });
-            }
-          }}
-          onDelete={confirmDeleteMod}
-          deleting={deletionRunning}
-          onCopy={copyMod}
-          copyDisabled={instances.length < 2}
-          selectedModIds={selectedModIds}
-          onSelectionChange={(modId, selected) => {
-            setSelectedModIds((current) =>
-              selected ? [...new Set([...current, modId])] : current.filter((id) => id !== modId)
-            );
-          }}
-          onSelectAll={(selected) => {
-            const visibleIds = pageMods.map((mod) => mod.id);
-            setSelectedModIds((current) =>
-              selected
-                ? [...new Set([...current, ...visibleIds])]
-                : current.filter((id) => !visibleIds.includes(id))
-            );
-          }}
-        />
-      </div>
+        onSelectAll={(selected) => {
+          const visibleIds = pageMods.map((mod) => mod.id);
+          setSelectedModIds((current) =>
+            selected
+              ? [...new Set([...current, ...visibleIds])]
+              : current.filter((id) => !visibleIds.includes(id))
+          );
+        }}
+      />
 
       {changeRequests.length > 0 && <ChangePlanDialog requests={changeRequests} instance={selectedInstance} mods={mods} onClose={() => setChangeRequests([])} onApplied={() => { void queryClient.invalidateQueries(); }} />}
       <Dialog open={copySource !== null} onOpenChange={(open) => { if (!open) setCopySource(null); }}>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { packLabel } from "@/lib/pack-label";
 import { ExternalLink, Save } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -37,7 +38,7 @@ export function PackEditDialog({
   useEffect(() => {
     if (!item) return;
     const meta = item.metadata;
-    setDisplayName(meta?.displayName ?? item.fileName);
+    setDisplayName(packLabel(meta?.displayName || item.fileName));
     setAuthor(meta?.author ?? "");
     setWebsiteUrl(meta?.websiteUrl ?? "");
     setNotes(meta?.notes ?? "");

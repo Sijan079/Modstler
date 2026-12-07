@@ -15,7 +15,10 @@ use commands::change_plan::{
     preview_bulk_mod_removals, preview_mod_change, restore_mod_change,
 };
 use commands::community::search_crash_community;
-use commands::crash::{analyze_crash_report, get_latest_crash_analysis, validate_crash_analysis};
+use commands::crash::{
+    analyze_crash_report, find_latest_crash_report, get_latest_crash_analysis,
+    validate_crash_analysis,
+};
 use commands::files::{
     append_log, copy_file, delete_file, get_app_data_dir, get_default_browser, hash_file_sha256, list_directory,
     list_logs, move_file, open_in_explorer,
@@ -29,7 +32,9 @@ use commands::mods::{
     delete_mod_suggestion, export_mod_list_html, get_latest_mod_integrity_audit,
     get_latest_pack_health_check, get_mod_truth_relationships, get_pack_health_integrity, get_pack_truth,
     list_instance_relationship_graph, list_mod_relationships, list_mod_suggestions, list_mods,
+    reconcile_mod_suggestions,
     parse_mod_metadata, rescan_instance_relationships, reset_mod_metadata, save_pack_health_check, scan_instance_mods, set_mod_deletion_mark,
+    get_healthy_state, save_healthy_state,
     set_mod_enabled, set_mod_relationship_excluded, set_mod_relationships, toggle_mod_enabled, update_mod_metadata, upsert_mod_suggestion,
 };
 use commands::packs::{
@@ -47,7 +52,8 @@ use commands::settings::{get_settings, save_settings};
 use commands::updates::{
     append_update_log, check_update_target, check_updates, confirm_update_match,
     get_latest_update_check, get_modrinth_project_details, get_modrinth_projects,
-    list_suggestion_modrinth_versions, list_update_targets, save_update_check,
+    find_requirement_versions, list_suggestion_modrinth_versions, list_update_targets,
+    save_update_check,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -85,6 +91,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             analyze_crash_report,
+            find_latest_crash_report,
             get_latest_crash_analysis,
             validate_crash_analysis,
             search_crash_community,
@@ -114,6 +121,14 @@ pub fn run() {
             save_scout_pack_profile,
             generate_scout_pack_profile,
             scout_profile_generation_available,
+            commands::ai::get_ai_key_status,
+            commands::ai::save_gemini_api_key,
+            commands::ai::clear_gemini_api_key,
+            commands::categorize::suggest_categories_from_history,
+            commands::categorize::suggest_mod_categories,
+            commands::categorize::propose_new_categories,
+            commands::categorize::apply_mod_categories,
+            commands::categorize::list_categorize_attempted,
             get_scout_recommendations,
             discover_scout_candidates,
             cancel_scout_recommendations,
@@ -136,6 +151,7 @@ pub fn run() {
             delete_category,
             list_mods,
             list_mod_suggestions,
+            reconcile_mod_suggestions,
             scan_instance_mods,
             cancel_mod_scan,
             cancel_mod_integrity_audit,
@@ -144,6 +160,8 @@ pub fn run() {
             get_pack_health_integrity,
             get_latest_pack_health_check,
             save_pack_health_check,
+            save_healthy_state,
+            get_healthy_state,
             get_mod_truth_relationships,
             check_mod_integrity,
             get_latest_mod_integrity_audit,
@@ -201,6 +219,7 @@ pub fn run() {
             get_modrinth_projects,
             get_modrinth_project_details,
             list_suggestion_modrinth_versions,
+            find_requirement_versions,
             append_update_log,
         ])
         .run(tauri::generate_context!())

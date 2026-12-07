@@ -13,12 +13,14 @@ import {
   Filter,
   ListX,
   RefreshCw,
+  SearchX,
   ShieldAlert,
 } from "lucide-react";
 import { PageShell } from "@/components/layout/PageShell";
 import { PageSearchBar } from "@/components/layout/PageSearchBar";
 import { PageToolbar } from "@/components/layout/PageToolbar";
 import { Badge } from "@/components/ui/badge";
+import { Markdown } from "@/components/ui/markdown";
 import { Button } from "@/components/ui/button";
 import { ThemedSelect } from "@/components/ui/themed-select";
 import {
@@ -31,6 +33,7 @@ import {
 import { PlatformLinkButton } from "@/components/ui/platform-link-button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { TableSkeleton } from "@/components/ui/skeleton";
+import { EmptyState } from "@/components/ui/empty-state";
 import { SelectionCheckbox } from "@/components/ui/selection-checkbox";
 import { useInstances } from "@/hooks/useInstances";
 import { useMods } from "@/hooks/useMods";
@@ -49,7 +52,6 @@ import { readTableColumnWidths, saveTableColumnWidths } from "@/lib/table-column
 import type {
   ModFile,
   UpdateCandidate,
-  UpdateItemType,
   UpdateRow,
   UpdateStatus,
   ChangeRequest,
@@ -147,7 +149,7 @@ export function UpdatesPage() {
     }).sort((a, b) => {
       if (sort === "name") return a.fileName.localeCompare(b.fileName, undefined, { numeric: true });
       if (sort === "latest") return (Date.parse(b.releaseDate ?? "") || 0) - (Date.parse(a.releaseDate ?? "") || 0) || a.fileName.localeCompare(b.fileName, undefined, { numeric: true });
-      return statusPriority[a.status] - statusPriority[b.status];
+      return statusPriority[a.status] - statusPriority[b.status] || a.fileName.localeCompare(b.fileName, undefined, { numeric: true });
     });
   }, [rows, search, statusFilter, sort, sourceByModId]);
   const pageCount = Math.max(1, Math.ceil(filteredRows.length / updatesPageSize));
@@ -155,7 +157,7 @@ export function UpdatesPage() {
   const pageRows = filteredRows.slice((currentPage - 1) * updatesPageSize, currentPage * updatesPageSize);
 
   const selectedRows = useMemo(
-    () => rows.filter((row) => selectedIds.has(row.itemId) && row.latestFile),
+    () => rows.filter((row) => selectedIds.has(row.itemId) && canReplaceArtifact(row)),
     [rows, selectedIds]
   );
   const updatableRows = useMemo(() => rows.filter(canReplaceArtifact), [rows]);
@@ -171,6 +173,7 @@ export function UpdatesPage() {
     setLastCheckedInstanceId(null);
     setChecked(false);
     setSelectedIds(new Set());
+    setRunError(null);
     setLoadingSavedCheck(true);
     if (!instanceId) {
       setLoadingSavedCheck(false);
@@ -271,15 +274,20 @@ export function UpdatesPage() {
       {
         onSuccess: async () => {
           if (!instanceId) return;
-          const updated = await api.updates.checkTarget({
-            instanceId,
-            itemId: row.itemId,
-          });
-          setRows((current) =>
-            current.map((existing) => (existing.itemId === updated.itemId ? updated : existing))
-          );
-          setActiveRow(updated);
+          try {
+            const updated = await api.updates.checkTarget({
+              instanceId,
+              itemId: row.itemId,
+            });
+            setRows((current) =>
+              current.map((existing) => (existing.itemId === updated.itemId ? updated : existing))
+            );
+            setActiveRow(updated);
+          } catch (error) {
+            setRunError(error instanceof Error ? error.message : String(error));
+          }
         },
+        onError: (error) => setRunError(error instanceof Error ? error.message : String(error)),
       }
     );
   };
@@ -344,8 +352,6 @@ export function UpdatesPage() {
           <>
             {updatableRows.length > 0 && (
               <Button
-                variant="ghost"
-                className="bg-transparent hover:bg-transparent hover:text-[var(--color-primary)]"
                 disabled={!!activeModChangeJob}
                 onClick={() => handleUpdateRows(updatableRows)}
               >
@@ -354,8 +360,6 @@ export function UpdatesPage() {
               </Button>
             )}
             <Button
-              variant="ghost"
-              className="bg-transparent hover:bg-transparent hover:text-[var(--color-primary)]"
               disabled={!selectedInstance || !!activeModChangeJob}
               onClick={handleCheck}
             >
@@ -390,7 +394,7 @@ export function UpdatesPage() {
         filters={selectedRows.length > 0 ? (
           <>
             <Tooltip content="Clear selection">
-              <Button variant="ghost" size="icon" className="h-11 w-11 bg-transparent text-[var(--color-muted-foreground)] hover:bg-transparent hover:text-[var(--color-primary)]" aria-label={`Clear selection of ${selectedIds.size} mod${selectedIds.size === 1 ? "" : "s"}`} onClick={() => setSelectedIds(new Set())}>
+              <Button variant="ghost" size="icon" className="h-11 w-11 border border-[var(--color-border)] bg-transparent text-[var(--color-muted-foreground)] hover:border-[var(--color-primary)] hover:bg-transparent hover:text-[var(--color-primary)]" aria-label={`Clear selection of ${selectedIds.size} mod${selectedIds.size === 1 ? "" : "s"}`} onClick={() => setSelectedIds(new Set())}>
                 <span aria-hidden="true" className="relative inline-flex h-5 w-5">
                   <ListX className="h-4 w-4" />
                   <span className="absolute left-3 top-3 whitespace-nowrap font-mono text-[10px] font-semibold leading-none tracking-tight">{selectedIds.size}</span>
@@ -398,7 +402,7 @@ export function UpdatesPage() {
               </Button>
             </Tooltip>
             <Tooltip content={`Update ${selectedRows.length} selected mod${selectedRows.length === 1 ? "" : "s"}`}>
-              <Button variant="ghost" size="icon" className="h-11 w-11 bg-transparent text-[var(--color-muted-foreground)] hover:bg-transparent hover:text-[var(--color-primary)]" disabled={!!activeModChangeJob} aria-label={`Update ${selectedRows.length} selected mod${selectedRows.length === 1 ? "" : "s"}`} onClick={() => handleUpdateRows(selectedRows)}>
+              <Button variant="ghost" size="icon" className="h-11 w-11 border border-[var(--color-border)] bg-transparent text-[var(--color-muted-foreground)] hover:border-[var(--color-primary)] hover:bg-transparent hover:text-[var(--color-primary)]" disabled={!!activeModChangeJob} aria-label={`Update ${selectedRows.length} selected mod${selectedRows.length === 1 ? "" : "s"}`} onClick={() => handleUpdateRows(selectedRows)}>
                 <Download aria-hidden="true" className="h-4 w-4" />
               </Button>
             </Tooltip>
@@ -417,6 +421,7 @@ export function UpdatesPage() {
         sourceByModId={sourceByModId}
         loading={loadingSavedCheck}
         checked={checked}
+        onClearFilters={() => { setSearch(""); setStatusFilter("all"); }}
         selectedIds={selectedIds}
         busy={!!activeModChangeJob}
         onToggle={toggleSelected}
@@ -427,7 +432,7 @@ export function UpdatesPage() {
       />
 
       <UpdateDetailsDialog
-        row={activeRow}
+        row={activeRow ? rows.find((row) => row.itemId === activeRow.itemId) ?? activeRow : null}
         busy={!!activeModChangeJob}
         onClose={() => setActiveRow(null)}
         onConfirm={handleConfirm}
@@ -450,6 +455,7 @@ function UpdatesTable({
   sourceByModId,
   loading,
   checked,
+  onClearFilters,
   selectedIds,
   busy,
   onToggle,
@@ -468,6 +474,7 @@ function UpdatesTable({
   sourceByModId: Map<string, { label: string; url: string | null }>;
   loading: boolean;
   checked: boolean;
+  onClearFilters: () => void;
   selectedIds: Set<string>;
   busy: boolean;
   onToggle: (row: UpdateRow, checked: boolean) => void;
@@ -542,10 +549,9 @@ function UpdatesTable({
   if (rows.length === 0) {
     return (
       <div className="rounded-lg border border-[var(--color-border)]">
-        <div className="flex h-52 flex-col items-center justify-center gap-2 text-[var(--color-muted-foreground)]">
-          <ShieldAlert className="h-5 w-5" />
-          <p>{checked ? "No update rows match the current filters." : "Choose an instance and run an update check."}</p>
-        </div>
+        {totalCount > 0
+          ? <EmptyState icon={SearchX} title="No matches." action={<Button variant="outline" onClick={onClearFilters}>Clear filters</Button>} />
+          : <EmptyState icon={ShieldAlert} title={checked ? "No mods to check." : "Not checked yet."} />}
         {footer}
       </div>
     );
@@ -672,15 +678,16 @@ function UpdateDetailsDialog({
 
   return (
     <Dialog open={!!row} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col">
         {row && (
           <>
             <DialogHeader>
               <div className="flex items-start justify-between gap-3 pr-8">
-                <div>
-                  <DialogTitle>{row.fileName}</DialogTitle>
-                  <DialogDescription>
-                    {formatItemType(row.itemType)} · Update lookup: {row.source}
+                <div className="min-w-0">
+                  <DialogTitle className="break-all leading-snug">{row.fileName}</DialogTitle>
+                  <DialogDescription className="mt-1 tabular-nums">
+                    {row.currentVersion || "Unknown"} → {row.latestVersion || "Unknown"}
+                    {row.releaseDate && <span className="block">{formatDate(row.releaseDate)}</span>}
                   </DialogDescription>
                 </div>
                 <div className="flex shrink-0 gap-2">
@@ -704,33 +711,22 @@ function UpdateDetailsDialog({
               </div>
             </DialogHeader>
 
-            <div className="grid gap-3 text-sm sm:grid-cols-2">
-              <Detail label="Current" value={row.currentVersion || "Unknown"} />
-              <Detail label="Latest compatible" value={row.latestVersion || "Unknown"} />
-              <Detail label="Status" value={formatStatus(row.status)} />
-              <Detail label="Match" value={formatMatch(row)} />
-              <Detail label="Released" value={row.releaseDate ? formatDate(row.releaseDate) : "Unknown"} />
-            </div>
+            {row.status === "error" && row.message && <p role="alert" className="text-sm text-[var(--color-destructive)]">{row.message}</p>}
 
             {row.matchConfidence === "candidate" && row.candidates.length > 0 && (
-              <div className="rounded-md border border-[var(--color-border)] p-3">
-                <p className="mb-2 text-sm font-medium">Candidate match</p>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm text-[var(--color-muted-foreground)]">
-                    {row.candidates[0].title}
-                  </span>
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => onConfirm(row, row.candidates[0])}>
-                    <Check className="h-4 w-4" />
-                    Confirm
-                  </Button>
-                </div>
+              <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--color-border)] p-3 text-sm">
+                <span className="min-w-0 truncate">Match: {row.candidates[0].title}</span>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => onConfirm(row, row.candidates[0])}>
+                  <Check className="h-4 w-4" />
+                  Confirm
+                </Button>
               </div>
             )}
 
-            <div>
+            <div className="flex min-h-0 flex-1 flex-col">
               <p className="mb-2 text-sm font-medium">Changelog</p>
-              <div className="max-h-72 overflow-auto rounded-md border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-sm leading-6 text-[var(--color-muted-foreground)]">
-                {row.changelog?.trim() || "No changelog was provided for this compatible version."}
+              <div className="modly-modal-scrollbar min-h-0 flex-1 overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-sm leading-6 text-[var(--color-muted-foreground)]">
+                {row.changelog?.trim() ? <Markdown>{row.changelog}</Markdown> : "None."}
               </div>
             </div>
           </>
@@ -740,14 +736,6 @@ function UpdateDetailsDialog({
   );
 }
 
-function Detail({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <p className="text-xs uppercase text-[var(--color-muted-foreground)]">{label}</p>
-      <p className="mt-1 break-all text-[var(--color-foreground)]">{value}</p>
-    </div>
-  );
-}
 
 function UpdateFilterSection({ label, value, options, expanded, onToggle, onChange }: { label: string; value: string; options: readonly (readonly [string, string])[]; expanded: boolean; onToggle: () => void; onChange: (value: string) => void }) {
   const selected = options.find(([option]) => option === value)?.[1];
@@ -781,12 +769,12 @@ function UpdateFilters({ status, onStatusChange, sort, onSortChange, disabled }:
   return (
     <DropdownMenu.Root modal={false} onOpenChange={(next) => { setOpen(next); if (!next) setOpenSection(null); }}>
       <DropdownMenu.Trigger asChild>
-        <Button variant={open || status !== "all" || sort !== "priority" ? "default" : "ghost"} size="icon" disabled={disabled} aria-label="Filter and sort updates">
+        <Button variant={open || status !== "all" || sort !== "priority" ? "default" : "ghost"} size="icon" className="shrink-0" disabled={disabled} aria-label="Filter and sort updates">
           <Filter aria-hidden="true" className="h-4 w-4" />
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={6} className="modly-dropdown-motion z-50 max-h-72 w-[min(18rem,calc(100vw-2rem))] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)] outline-none">
+        <DropdownMenu.Content align="end" sideOffset={6} className="modly-dropdown-motion z-50 max-h-72 w-[min(18rem,calc(100vw-2rem))] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 shadow-xl shadow-black/35 outline-none">
           <UpdateFilterSection label="Status" value={status} onChange={(next) => onStatusChange(next as StatusFilter)} expanded={openSection === "status"} onToggle={() => toggleSection("status")} options={[["all", "All statuses"], ["updateAvailable", "Update available"], ["error", "Error"], ["upToDate", "Up to date"], ["unknown", "Unknown"]]} />
           <UpdateFilterSection label="Sort" value={sort} onChange={(next) => onSortChange(next as UpdateSort)} expanded={openSection === "sort"} onToggle={() => toggleSection("sort")} options={[["priority", "Status priority"], ["name", "Name"], ["latest", "Latest updated"]]} />
         </DropdownMenu.Content>
@@ -810,12 +798,6 @@ function installedSource(mod: ModFile): { label: string; url: string | null } {
   }
 }
 
-function formatItemType(value: UpdateItemType) {
-  const labels: Record<UpdateItemType, string> = {
-    mod: "Mod",
-  };
-  return labels[value];
-}
 
 function formatStatus(value: UpdateStatus) {
   const labels: Record<UpdateStatus, string> = {
@@ -844,11 +826,6 @@ function canReplaceArtifact(row: UpdateRow) {
   );
 }
 
-function formatMatch(row: UpdateRow) {
-  if (row.matchConfidence === "exact") return row.confirmed ? "Exact, confirmed" : "Exact";
-  if (row.matchConfidence === "candidate") return "Candidate";
-  return "Unknown";
-}
 
 function statusVariant(value: UpdateStatus) {
   if (value === "updateAvailable") return "warning";

@@ -12,7 +12,8 @@ use uuid::Uuid;
 use crate::models::instance::Instance;
 use crate::models::mod_metadata::{LoaderKind, ModFile, ModSide};
 use crate::models::updates::{
-    ModrinthProjectDetails, ModrinthProjectSummary, SuggestionVersionOption, UpdateCandidate,
+    ModrinthProjectDetails, ModrinthProjectSummary, RequirementVersionOption,
+    SuggestionVersionOption, UpdateCandidate,
     UpdateFile, UpdateItemType, UpdateMatchConfidence, UpdateRow, UpdateStatus,
 };
 
@@ -46,6 +47,9 @@ pub struct ModrinthVersion {
     pub project_id: String,
     pub version_number: String,
     pub date_published: String,
+    /// Modrinth release channel: "release", "beta" or "alpha".
+    #[serde(default = "default_version_type")]
+    pub version_type: String,
     #[serde(default)]
     pub changelog: Option<String>,
     pub game_versions: Vec<String>,
@@ -53,6 +57,14 @@ pub struct ModrinthVersion {
     #[serde(default)]
     pub environment: Option<String>,
     pub files: Vec<ModrinthFile>,
+    #[serde(default)]
+    pub dependencies: Vec<ModrinthDependency>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthDependency {
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,6 +97,8 @@ struct ModrinthSearchHit {
 #[derive(Debug, Clone, Deserialize)]
 struct ModrinthProject {
     id: String,
+    #[serde(default)]
+    slug: String,
     title: String,
     description: String,
     #[serde(default)]
@@ -146,6 +160,25 @@ impl UpdateService {
             matches.extend(found);
         }
         Ok(matches)
+    }
+
+    /// Project ID and slug for each given ID or slug that Modrinth knows.
+    pub async fn project_id_slugs(&self, keys: &[String]) -> Result<Vec<(String, String)>> {
+        let mut found = Vec::new();
+        for batch in keys.chunks(100) {
+            let ids_json = serde_json::to_string(batch)?;
+            let projects: Vec<ModrinthProject> = self
+                .client
+                .get(format!("{MODRINTH_API}/projects"))
+                .query(&[("ids", ids_json.as_str())])
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            found.extend(projects.into_iter().map(|project| (project.id, project.slug)));
+        }
+        Ok(found)
     }
 
     pub async fn get_projects(
@@ -246,6 +279,95 @@ impl UpdateService {
             .collect::<Vec<_>>();
         compatible.sort_by(|a, b| b.release_date.cmp(&a.release_date));
         Ok(compatible)
+    }
+
+    /// The Modrinth project for a mod ID another mod requires. Tries the projects the requiring
+    /// version lists as dependencies first (matched by slug or title), then the mod ID as a slug.
+    pub async fn requirement_project(
+        &self,
+        mod_id: &str,
+        dependent_version_id: Option<&str>,
+    ) -> Result<Option<(String, String)>> {
+        let wanted = normalize_project_key(mod_id);
+        if let Some(version_id) = dependent_version_id {
+            let version: ModrinthVersion = self
+                .client
+                .get(format!("{MODRINTH_API}/version/{version_id}"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let ids = version
+                .dependencies
+                .iter()
+                .filter_map(|dependency| dependency.project_id.clone())
+                .collect::<Vec<_>>();
+            let projects: Vec<ModrinthProject> = if ids.is_empty() {
+                Vec::new()
+            } else {
+                self.client
+                    .get(format!("{MODRINTH_API}/projects"))
+                    .query(&[("ids", serde_json::to_string(&ids)?.as_str())])
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?
+            };
+            if let Some(project) = projects.into_iter().find(|project| {
+                normalize_project_key(&project.slug) == wanted
+                    || normalize_project_key(&project.title) == wanted
+            }) {
+                return Ok(Some((project.id, project.title)));
+            }
+        }
+        // Mod IDs use underscores where Modrinth slugs use hyphens (sodium_extra, sodium-extra).
+        let hyphenated = mod_id.replace('_', "-");
+        let mut slugs = vec![mod_id.to_string()];
+        if hyphenated != mod_id {
+            slugs.push(hyphenated);
+        }
+        for slug in slugs {
+            let response = self
+                .client
+                .get(format!("{MODRINTH_API}/project/{slug}"))
+                .send()
+                .await?;
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                continue;
+            }
+            let project: ModrinthProject = response.error_for_status()?.json().await?;
+            return Ok(Some((project.id, project.title)));
+        }
+        Ok(None)
+    }
+
+    /// Every version of a project for this game version and loader, all release channels,
+    /// newest first.
+    pub async fn requirement_versions(
+        &self,
+        project_id: &str,
+        mc_version: Option<&str>,
+        loader: Option<&str>,
+    ) -> Result<Vec<RequirementVersionOption>> {
+        let versions = self.project_versions(project_id).await?;
+        let mut options = compatible_versions(&versions, mc_version, loader)
+            .into_iter()
+            .filter_map(|version| {
+                version.primary_file().map(|file| RequirementVersionOption {
+                    version_id: version.id.clone(),
+                    version_number: version.version_number.clone(),
+                    version_type: version.version_type.clone(),
+                    download_url: file.url.clone(),
+                    file_name: file.filename.clone(),
+                    expected_sha256: file.hashes.sha256.clone(),
+                    release_date: version.date_published.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        options.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+        Ok(options)
     }
 
     pub async fn check_instance(&self, instance: &Instance, mods: &[ModFile]) -> Vec<UpdateRow> {
@@ -382,7 +504,7 @@ impl UpdateService {
         match self.project_versions(&project_id).await {
             Ok(versions) => {
                 if let Some(latest) =
-                    select_latest_compatible_version(&versions, mc_version, loader)
+                    select_latest_compatible_version(&versions, mc_version, loader, installed_version_id.as_deref(), current_version.as_deref())
                 {
                     base.latest_version = Some(latest.version_number.clone());
                     base.latest_version_id = Some(latest.id.clone());
@@ -511,11 +633,78 @@ impl From<ModrinthProject> for ModrinthProjectSummary {
     }
 }
 
+fn default_version_type() -> String {
+    "release".to_string()
+}
+
+/// 0 = release, 1 = beta, 2 = alpha. Unknown labels count as alpha.
+fn channel_rank(version_type: &str) -> u8 {
+    match version_type.to_ascii_lowercase().as_str() {
+        "release" => 0,
+        "beta" => 1,
+        _ => 2,
+    }
+}
+
+/// Channel implied by a version label such as "0.8.14-beta.3" or "2.0-rc1", for installs Modrinth
+/// cannot identify.
+fn channel_from_label(label: &str) -> u8 {
+    let label = label.to_ascii_lowercase();
+    if ["alpha", "snapshot", "-a."].iter().any(|marker| label.contains(marker)) {
+        2
+    } else if ["beta", "-pre", "-rc", ".rc", "-b."].iter().any(|marker| label.contains(marker)) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Newest version for this game version and loader, never less stable than what is installed and
+/// never older than it. A stable install only moves to stable releases; a beta install may take
+/// betas or releases, so mods that never leave beta keep updating. When the installed version is
+/// unknown, the most stable channel the project publishes for this game version wins.
 pub fn select_latest_compatible_version<'a>(
     versions: &'a [ModrinthVersion],
     mc_version: Option<&str>,
     loader: Option<&str>,
+    installed_version_id: Option<&str>,
+    installed_label: Option<&str>,
 ) -> Option<&'a ModrinthVersion> {
+    let compatible = compatible_versions(versions, mc_version, loader);
+    let installed = installed_version_id
+        .and_then(|id| versions.iter().find(|version| version.id == id))
+        .or_else(|| {
+            let label = installed_label?.trim();
+            versions
+                .iter()
+                .find(|version| version.version_number.trim().eq_ignore_ascii_case(label))
+        });
+    let installed_rank = installed
+        .map(|version| channel_rank(&version.version_type))
+        .or_else(|| installed_label.map(channel_from_label).filter(|rank| *rank > 0));
+    let allowed_rank = installed_rank.unwrap_or_else(|| {
+        compatible
+            .iter()
+            .map(|version| channel_rank(&version.version_type))
+            .min()
+            .unwrap_or(0)
+    });
+    let newest = compatible
+        .into_iter()
+        .filter(|version| channel_rank(&version.version_type) <= allowed_rank)
+        .max_by(|a, b| a.date_published.cmp(&b.date_published))?;
+    // Never offer something older than what is installed; report the installed version instead.
+    match installed {
+        Some(current) if newest.date_published < current.date_published => Some(current),
+        _ => Some(newest),
+    }
+}
+
+fn compatible_versions<'a>(
+    versions: &'a [ModrinthVersion],
+    mc_version: Option<&str>,
+    loader: Option<&str>,
+) -> Vec<&'a ModrinthVersion> {
     let loader = loader.map(|value| value.to_ascii_lowercase());
     versions
         .iter()
@@ -536,7 +725,7 @@ pub fn select_latest_compatible_version<'a>(
                 })
                 .unwrap_or(true)
         })
-        .max_by(|a, b| a.date_published.cmp(&b.date_published))
+        .collect()
 }
 
 pub fn classify_match_source(source: MatchSource) -> MatchClassification {
@@ -649,6 +838,15 @@ fn cleaned_search_query(value: &str) -> String {
         .join(" ")
 }
 
+/// "Kotlin For Forge", "kotlin-for-forge" and "kotlin_for_forge" all compare equal.
+fn normalize_project_key(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+}
+
 fn loader_kind_to_modrinth(loader: LoaderKind) -> String {
     match loader {
         LoaderKind::Fabric => "fabric",
@@ -750,6 +948,7 @@ mod tests {
             project_id: "sodium".to_string(),
             version_number: number.to_string(),
             date_published: published.to_string(),
+            version_type: "release".to_string(),
             changelog: Some(format!("Changes for {number}")),
             game_versions: game_versions
                 .iter()
@@ -757,6 +956,7 @@ mod tests {
                 .collect(),
             loaders: loaders.iter().map(|value| value.to_string()).collect(),
             environment: None,
+            dependencies: Vec::new(),
             files: vec![ModrinthFile {
                 url: "https://cdn.modrinth.com/sodium.jar".to_string(),
                 filename: format!("sodium-{number}.jar"),
@@ -801,9 +1001,75 @@ mod tests {
             ),
         ];
 
-        let selected = select_latest_compatible_version(&versions, Some("1.20.1"), Some("fabric"));
+        let selected = select_latest_compatible_version(&versions, Some("1.20.1"), Some("fabric"), None, None);
 
         assert_eq!(selected.map(|version| version.id.as_str()), Some("new"));
+    }
+
+    fn channel(mut version: ModrinthVersion, version_type: &str) -> ModrinthVersion {
+        version.version_type = version_type.to_string();
+        version
+    }
+
+    #[test]
+    fn stable_install_skips_newer_betas() {
+        let versions = vec![
+            version("stable", "0.8.13", "2025-01-01T00:00:00Z", &["1.21.1"], &["neoforge"]),
+            channel(version("beta", "0.8.14-beta.3", "2025-02-01T00:00:00Z", &["1.21.1"], &["neoforge"]), "beta"),
+        ];
+        let selected = select_latest_compatible_version(&versions, Some("1.21.1"), Some("neoforge"), Some("stable"), None);
+        assert_eq!(selected.map(|version| version.id.as_str()), Some("stable"));
+    }
+
+    #[test]
+    fn beta_install_may_take_newer_betas_and_releases() {
+        let versions = vec![
+            channel(version("beta-1", "1.0-beta.1", "2025-01-01T00:00:00Z", &["1.21.1"], &["neoforge"]), "beta"),
+            channel(version("beta-2", "1.0-beta.2", "2025-02-01T00:00:00Z", &["1.21.1"], &["neoforge"]), "beta"),
+            channel(version("alpha", "1.1-alpha.1", "2025-03-01T00:00:00Z", &["1.21.1"], &["neoforge"]), "alpha"),
+        ];
+        let selected = select_latest_compatible_version(&versions, Some("1.21.1"), Some("neoforge"), Some("beta-1"), None);
+        assert_eq!(selected.map(|version| version.id.as_str()), Some("beta-2"));
+    }
+
+    #[test]
+    fn unknown_install_prefers_stable_and_falls_back_to_betas_only_without_one() {
+        let mixed = vec![
+            version("stable", "1.0", "2025-01-01T00:00:00Z", &["1.21.1"], &["neoforge"]),
+            channel(version("beta", "1.1-beta", "2025-02-01T00:00:00Z", &["1.21.1"], &["neoforge"]), "beta"),
+        ];
+        let selected = select_latest_compatible_version(&mixed, Some("1.21.1"), Some("neoforge"), None, None);
+        assert_eq!(selected.map(|version| version.id.as_str()), Some("stable"));
+
+        let betas_only = vec![channel(version("beta", "1.1-beta", "2025-02-01T00:00:00Z", &["1.21.1"], &["neoforge"]), "beta")];
+        let selected = select_latest_compatible_version(&betas_only, Some("1.21.1"), Some("neoforge"), None, None);
+        assert_eq!(selected.map(|version| version.id.as_str()), Some("beta"));
+    }
+
+    #[test]
+    fn unidentified_beta_install_keeps_getting_betas_instead_of_an_old_stable() {
+        let versions = vec![
+            version("old-stable", "1.0", "2024-01-01T00:00:00Z", &["1.21.1"], &["neoforge"]),
+            channel(version("beta-3", "2.0-beta.3", "2025-02-01T00:00:00Z", &["1.21.1"], &["neoforge"]), "beta"),
+            channel(version("beta-4", "2.0-beta.4", "2025-03-01T00:00:00Z", &["1.21.1"], &["neoforge"]), "beta"),
+        ];
+        // Matched by its version label, not by ID.
+        let selected = select_latest_compatible_version(&versions, Some("1.21.1"), Some("neoforge"), None, Some("2.0-beta.3"));
+        assert_eq!(selected.map(|version| version.id.as_str()), Some("beta-4"));
+        // Not on Modrinth's list at all: the "beta" in its label still marks it as a beta.
+        let selected = select_latest_compatible_version(&versions, Some("1.21.1"), Some("neoforge"), None, Some("2.0-beta.2-custom"));
+        assert_eq!(selected.map(|version| version.id.as_str()), Some("beta-4"));
+    }
+
+    #[test]
+    fn never_offers_a_version_older_than_the_installed_one() {
+        let versions = vec![
+            version("stable", "1.0", "2024-01-01T00:00:00Z", &["1.21.1"], &["neoforge"]),
+            channel(version("alpha", "2.0-alpha", "2025-01-01T00:00:00Z", &["1.21.1"], &["neoforge"]), "alpha"),
+        ];
+        // An alpha install whose only newer option does not exist: stay on the installed alpha.
+        let selected = select_latest_compatible_version(&versions, Some("1.21.1"), Some("neoforge"), Some("alpha"), None);
+        assert_eq!(selected.map(|version| version.id.as_str()), Some("alpha"));
     }
 
     #[test]

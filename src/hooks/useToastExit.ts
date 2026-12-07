@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 type ToastStatus = "idle" | "running" | "success" | "error" | "cancelled";
 
-export function useToastExit(status: ToastStatus, visible: boolean, dismiss: () => void) {
+/** Finished toasts close after 5 seconds unless keepOpen (for example, results waiting for review). */
+export function useToastExit(status: ToastStatus, visible: boolean, dismiss: () => void, keepOpen = false) {
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(false);
   const exitTimer = useRef<number | undefined>(undefined);
@@ -24,9 +25,10 @@ export function useToastExit(status: ToastStatus, visible: boolean, dismiss: () 
       setClosing(false);
       return;
     }
+    if (keepOpen) return;
     const timer = window.setTimeout(close, 5000);
     return () => window.clearTimeout(timer);
-  }, [status, visible, close]);
+  }, [status, visible, close, keepOpen]);
 
   useEffect(() => () => window.clearTimeout(exitTimer.current), []);
 

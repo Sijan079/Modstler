@@ -14,7 +14,11 @@ export function categoryColor(category: InstanceCategory): string {
 }
 
 export function categoryPillStyle(category: InstanceCategory): CSSProperties {
-  const color = categoryColor(category);
+  return colorPillStyle(categoryColor(category));
+}
+
+/** Filled pill colors for a six-digit hex color, with text that stays readable on it. */
+export function colorPillStyle(color: string): CSSProperties {
   const channels = [1, 3, 5].map((offset) => {
     const value = parseInt(color.slice(offset, offset + 2), 16) / 255;
     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;

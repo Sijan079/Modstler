@@ -5,8 +5,11 @@ import cytoscape, {
   type ElementDefinition,
   type LayoutOptions,
 } from "cytoscape";
+import cytoscapeFcose from "cytoscape-fcose";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { Check, Expand, Filter, Minus, Plus, RefreshCw, Save, Sparkles, X } from "lucide-react";
+import { Check, Expand, Filter, Minus, Network, Plus, RefreshCw, Save, X } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
+
 import { PageShell } from "@/components/layout/PageShell";
 import { PageSearchBar } from "@/components/layout/PageSearchBar";
 import { Card, CardContent } from "@/components/ui/card";
@@ -14,13 +17,6 @@ import { Button } from "@/components/ui/button";
 import { ThemedSelect } from "@/components/ui/themed-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { useInstances } from "@/hooks/useInstances";
 import { useSessionPageState } from "@/hooks/useSessionPageState";
 import {
@@ -64,14 +60,17 @@ type GraphFocusState = {
   highlightedNodeIds: Set<string>;
 };
 
+// Cytoscape cannot read CSS variables, so graph colors repeat the theme values from index.css.
 const ROLE_COLORS: Record<GraphNodeRole, string> = {
-  connected: "#6f7bf7",
-  isolated: "#6b7280",
+  connected: "#8a4f26",
+  isolated: "#6b7480",
 };
+
+cytoscape.use(cytoscapeFcose);
 
 const CYTOSCAPE_STYLES: any = [
   {
-    selector: "node",
+    selector: "node:childless",
     style: {
       width: "data(size)",
       height: "data(size)",
@@ -81,13 +80,13 @@ const CYTOSCAPE_STYLES: any = [
       "background-fit": "cover cover",
       "background-clip": "none",
       "border-width": 0,
-      color: "#f8fafc",
+      color: "#e6e8ea",
       label: "",
       "font-size": 11,
       "font-weight": 600,
       "text-wrap": "wrap",
       "text-max-width": 120,
-      "text-background-color": "rgba(0,0,0,0.72)",
+      "text-background-color": "rgba(15,17,19,0.8)",
       "text-background-opacity": 1,
       "text-background-padding": 4,
       "text-background-shape": "roundrectangle",
@@ -97,6 +96,33 @@ const CYTOSCAPE_STYLES: any = [
       "transition-property": "opacity, border-width, border-color",
       "transition-duration": "140ms",
     },
+  },
+  {
+    // A family of related mods: a faint labeled area its mods stay inside.
+    selector: "node:parent",
+    style: {
+      shape: "round-rectangle",
+      "background-color": "#ffffff",
+      "background-opacity": 0.025,
+      "border-width": 1,
+      "border-style": "dashed",
+      "border-color": "rgba(154,163,173,0.28)",
+      padding: 28,
+      label: "data(label)",
+      "text-valign": "top",
+      "text-halign": "center",
+      "text-margin-y": -6,
+      color: "#9aa3ad",
+      "font-size": 12,
+      "font-weight": 600,
+      "overlay-opacity": 0,
+      "transition-property": "opacity",
+      "transition-duration": "140ms",
+    },
+  },
+  {
+    selector: "node:parent.dimmed",
+    style: { opacity: 0.35 },
   },
   {
     selector: "node[?showLabel]",
@@ -114,7 +140,7 @@ const CYTOSCAPE_STYLES: any = [
     selector: "node.selected",
     style: {
       "border-width": 4,
-      "border-color": "rgba(255,255,255,0.85)",
+      "border-color": "#d08a4c",
       "shadow-blur": 26,
       "shadow-color": "rgba(0,0,0,0.34)",
       "shadow-opacity": 1,
@@ -124,7 +150,7 @@ const CYTOSCAPE_STYLES: any = [
     selector: "node.highlighted",
     style: {
       "border-width": 2,
-      "border-color": "rgba(255,255,255,0.55)",
+      "border-color": "rgba(208,138,76,0.55)",
       "shadow-blur": 18,
       "shadow-color": "rgba(0,0,0,0.22)",
       "shadow-opacity": 1,
@@ -140,8 +166,8 @@ const CYTOSCAPE_STYLES: any = [
     selector: "edge",
     style: {
       width: 1.6,
-      "line-color": "rgba(148,163,184,0.36)",
-      "target-arrow-color": "rgba(148,163,184,0.36)",
+      "line-color": "rgba(154,163,173,0.36)",
+      "target-arrow-color": "rgba(154,163,173,0.36)",
       "target-arrow-shape": "triangle",
       "curve-style": "bezier",
       opacity: 1,
@@ -159,8 +185,8 @@ const CYTOSCAPE_STYLES: any = [
     selector: "edge.dimmed",
     style: {
       opacity: 0.12,
-      "line-color": "rgba(148,163,184,0.12)",
-      "target-arrow-color": "rgba(148,163,184,0.12)",
+      "line-color": "rgba(154,163,173,0.12)",
+      "target-arrow-color": "rgba(154,163,173,0.12)",
     },
   },
 ];
@@ -175,10 +201,10 @@ function GraphControlsRail({
   onFitView: () => void;
 }) {
   return (
-    <div className="pointer-events-auto absolute bottom-4 right-4 z-20 overflow-hidden rounded-2xl border border-white/8 bg-[#11151c]/90 shadow-[0_18px_40px_rgba(0,0,0,0.32)] backdrop-blur">
+    <div className="pointer-events-auto absolute bottom-4 right-4 z-20 overflow-hidden rounded-sm border border-[var(--color-border)] bg-[var(--color-card)]">
       <button
         type="button"
-        className="flex h-[42px] w-[42px] items-center justify-center border-0 border-b border-white/6 bg-transparent text-[rgba(232,234,237,0.84)] transition-colors hover:bg-white/6 hover:text-[var(--color-foreground)]"
+        className="flex h-[42px] w-[42px] items-center justify-center border-0 border-b border-[var(--color-border)] bg-transparent text-[var(--color-muted-foreground)] transition-colors hover:bg-[var(--color-secondary)] hover:text-[var(--color-foreground)]"
         onClick={onZoomIn}
         aria-label="Zoom in"
       >
@@ -186,7 +212,7 @@ function GraphControlsRail({
       </button>
       <button
         type="button"
-        className="flex h-[42px] w-[42px] items-center justify-center border-0 border-b border-white/6 bg-transparent text-[rgba(232,234,237,0.84)] transition-colors hover:bg-white/6 hover:text-[var(--color-foreground)]"
+        className="flex h-[42px] w-[42px] items-center justify-center border-0 border-b border-[var(--color-border)] bg-transparent text-[var(--color-muted-foreground)] transition-colors hover:bg-[var(--color-secondary)] hover:text-[var(--color-foreground)]"
         onClick={onZoomOut}
         aria-label="Zoom out"
       >
@@ -194,7 +220,7 @@ function GraphControlsRail({
       </button>
       <button
         type="button"
-        className="flex h-[42px] w-[42px] items-center justify-center border-0 bg-transparent text-[rgba(232,234,237,0.84)] transition-colors hover:bg-white/6 hover:text-[var(--color-foreground)]"
+        className="flex h-[42px] w-[42px] items-center justify-center border-0 bg-transparent text-[var(--color-muted-foreground)] transition-colors hover:bg-[var(--color-secondary)] hover:text-[var(--color-foreground)]"
         onClick={onFitView}
         aria-label="Fit view"
       >
@@ -207,9 +233,13 @@ function GraphControlsRail({
 function GraphFilterMenu({
   showIsolated,
   onShowIsolatedChange,
+  showFamilies,
+  onShowFamiliesChange,
 }: {
   showIsolated: boolean;
   onShowIsolatedChange: (checked: boolean) => void;
+  showFamilies: boolean;
+  onShowFamiliesChange: (checked: boolean) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   return (
@@ -219,7 +249,7 @@ function GraphFilterMenu({
           <DropdownMenu.Trigger asChild>
             <Button
               type="button"
-              variant={menuOpen || showIsolated ? "default" : "ghost"}
+              variant={menuOpen || showIsolated || !showFamilies ? "default" : "ghost"}
               size="icon"
               aria-label="Filter relationships"
             >
@@ -231,7 +261,7 @@ function GraphFilterMenu({
           <DropdownMenu.Content
             align="end"
             sideOffset={6}
-            className="modly-dropdown-motion z-50 min-w-48 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)] outline-none"
+            className="modly-dropdown-motion z-50 min-w-48 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 shadow-xl shadow-black/35 outline-none"
           >
             <DropdownMenu.CheckboxItem
               checked={showIsolated}
@@ -240,6 +270,17 @@ function GraphFilterMenu({
               className="relative flex min-h-9 cursor-pointer items-center rounded px-2 pr-7 text-sm text-[var(--color-foreground)] outline-none data-[highlighted]:text-[var(--color-primary)] data-[state=checked]:text-[var(--color-primary)]"
             >
               <span>Show isolated mods</span>
+              <DropdownMenu.ItemIndicator className="absolute right-2 text-[var(--color-primary)]">
+                <Check aria-hidden="true" className="h-4 w-4" />
+              </DropdownMenu.ItemIndicator>
+            </DropdownMenu.CheckboxItem>
+            <DropdownMenu.CheckboxItem
+              checked={showFamilies}
+              onCheckedChange={(checked) => onShowFamiliesChange(checked === true)}
+              onSelect={(event) => event.preventDefault()}
+              className="relative flex min-h-9 cursor-pointer items-center rounded px-2 pr-7 text-sm text-[var(--color-foreground)] outline-none data-[highlighted]:text-[var(--color-primary)] data-[state=checked]:text-[var(--color-primary)]"
+            >
+              <span>Show family areas</span>
               <DropdownMenu.ItemIndicator className="absolute right-2 text-[var(--color-primary)]">
                 <Check aria-hidden="true" className="h-4 w-4" />
               </DropdownMenu.ItemIndicator>
@@ -275,6 +316,7 @@ export function RelationshipsPage() {
   }, [linkedPath, mods, setSearchParams]);
   const [search, setSearch] = useSessionPageState("relationships.search", "");
   const [showIsolated, setShowIsolated] = useSessionPageState("relationships.showIsolated", false);
+  const [showFamilies, setShowFamilies] = useSessionPageState("relationships.showFamilies", true);
 
   const searchedMod = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -317,6 +359,17 @@ export function RelationshipsPage() {
 
   const focusModId = activeModId ?? searchedMod?.id ?? null;
   const selectedMod = mods.find((mod) => mod.id === activeModId) ?? null;
+  // Keep the last mod on screen briefly after closing, so the side panel can slide out.
+  const [panelMod, setPanelMod] = useState(selectedMod);
+  const panelShown = selectedMod !== null && panelMod !== null;
+  useEffect(() => {
+    if (selectedMod) {
+      setPanelMod(selectedMod);
+      return;
+    }
+    const timer = window.setTimeout(() => setPanelMod(null), 200);
+    return () => window.clearTimeout(timer);
+  }, [selectedMod]);
 
   const graphState = useMemo(
     () =>
@@ -340,7 +393,7 @@ export function RelationshipsPage() {
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex h-[calc(100vh-4rem)] min-h-[30rem] flex-col gap-5">
       <PageShell
         title={
           <ThemedSelect
@@ -355,19 +408,16 @@ export function RelationshipsPage() {
         }
         controls={
           <>
-            <Tooltip content="Rebuild relationships">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="bg-transparent hover:bg-transparent"
-                onClick={handleRescanMods}
-                disabled={!instanceId || !!activeModChangeJob}
-                aria-label="Rebuild relationships"
-              >
-                <RefreshCw aria-hidden="true" className={`h-4 w-4 ${rebuildStatus === "running" ? "animate-spin" : ""}`} />
-              </Button>
-            </Tooltip>
+            <Button
+              type="button"
+              variant="ghost"
+              className="border border-[var(--color-border)] bg-transparent hover:border-[var(--color-primary)] hover:bg-transparent"
+              onClick={handleRescanMods}
+              disabled={!instanceId || !!activeModChangeJob}
+            >
+              <RefreshCw aria-hidden="true" className={`h-4 w-4 ${rebuildStatus === "running" ? "animate-spin" : ""}`} />
+              Sync
+            </Button>
             <PageSearchBar
               value={search}
               onChange={setSearch}
@@ -389,35 +439,48 @@ export function RelationshipsPage() {
         </Card>
       ) : graphLoading ? (
         <RelationshipGraphSkeleton />
-      ) : !graph || graph.edges.length === 0 ? (
-        <EmptyGraphState
-          mods={mods}
-          selectedInstanceName={selectedInstance?.name ?? "this instance"}
-          onOpenFirst={() => setActiveModId(mods[0]?.id ?? null)}
-        />
       ) : (
-        <Card className="overflow-hidden">
-          <CardContent className="p-0">
-            <RelationshipsGraphCanvas
-              graphState={graphState}
-              focusState={focusState}
-              onOpenNode={setActiveModId}
-              showIsolated={showIsolated}
-              onShowIsolatedChange={setShowIsolated}
-            />
-          </CardContent>
-        </Card>
+        <div className="relative flex min-h-[20rem] flex-1">
+          <div
+            inert={!panelShown}
+            className={`absolute bottom-4 left-4 top-4 z-30 transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none ${panelShown ? "translate-x-0 opacity-100" : "pointer-events-none -translate-x-4 opacity-0"}`}
+          >
+            {panelMod && (
+              <RelationshipPanel
+                mod={panelMod}
+                mods={mods}
+                graphEdges={graph?.edges.filter((edge) => edge.sourceModId === panelMod?.id || edge.targetModId === panelMod?.id) ?? []}
+                open={panelShown}
+                onOpenChange={(open) => {
+                  if (!open) setActiveModId(null);
+                }}
+              />
+            )}
+          </div>
+          {!graph || graph.edges.length === 0 ? (
+            <div className="min-w-0 flex-1">
+              <EmptyGraphState
+                mods={mods}
+                onOpenFirst={() => setActiveModId(mods[0]?.id ?? null)}
+              />
+            </div>
+          ) : (
+            <Card className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              <CardContent className="relative min-h-0 flex-1 p-0">
+                <RelationshipsGraphCanvas
+                  graphState={graphState}
+                  focusState={focusState}
+                  onOpenNode={setActiveModId}
+                  showIsolated={showIsolated}
+                  onShowIsolatedChange={setShowIsolated}
+                  showFamilies={showFamilies}
+                  onShowFamiliesChange={setShowFamilies}
+                />
+              </CardContent>
+            </Card>
+          )}
+        </div>
       )}
-
-      <RelationshipModal
-        mod={selectedMod}
-        mods={mods}
-        graphEdges={graph?.edges.filter((edge) => edge.sourceModId === activeModId || edge.targetModId === activeModId) ?? []}
-        open={!!selectedMod}
-        onOpenChange={(open) => {
-          if (!open) setActiveModId(null);
-        }}
-      />
 
     </div>
   );
@@ -442,31 +505,19 @@ function RelationshipGraphSkeleton() {
 
 function EmptyGraphState({
   mods,
-  selectedInstanceName,
   onOpenFirst,
 }: {
   mods: ModFile[];
-  selectedInstanceName: string;
   onOpenFirst: () => void;
 }) {
   return (
-    <Card className="overflow-hidden">
-      <CardContent className="flex min-h-[32rem] flex-col items-center justify-center gap-5 bg-[radial-gradient(circle_at_top,rgba(34,197,94,0.12),transparent_28%),linear-gradient(180deg,rgba(20,24,32,0.98),rgba(13,15,18,1))] p-10 text-center">
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--color-border)] bg-[var(--color-card)]">
-          <Sparkles className="h-8 w-8 text-[var(--color-accent)]" />
-        </div>
-        <div className="max-w-2xl space-y-2">
-          <h2 className="text-2xl font-semibold">No relationships yet</h2>
-          <p className="text-sm text-[var(--color-muted-foreground)]">
-            {selectedInstanceName}
-          </p>
-        </div>
-        <Button type="button" onClick={onOpenFirst} disabled={mods.length === 0}>
-          <Plus className="h-4 w-4" />
-          {mods.length === 0 ? "No mods available" : "Open a mod"}
-        </Button>
-      </CardContent>
-    </Card>
+    <EmptyState
+      framed
+      icon={Network}
+      title={mods.length === 0 ? "No mods." : "No relationships."}
+      className="min-h-[32rem]"
+      action={mods.length > 0 && <Button type="button" variant="outline" onClick={onOpenFirst}><Plus className="h-4 w-4" />Open a mod</Button>}
+    />
   );
 }
 
@@ -476,12 +527,16 @@ function RelationshipsGraphCanvas({
   onOpenNode,
   showIsolated,
   onShowIsolatedChange,
+  showFamilies,
+  onShowFamiliesChange,
 }: {
   graphState: DerivedGraphState;
   focusState: GraphFocusState;
   onOpenNode: (modId: string | null) => void;
   showIsolated: boolean;
   onShowIsolatedChange: (checked: boolean) => void;
+  showFamilies: boolean;
+  onShowFamiliesChange: (checked: boolean) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const cyRef = useRef<Core | null>(null);
@@ -490,8 +545,8 @@ function RelationshipsGraphCanvas({
   onOpenNodeRef.current = onOpenNode;
 
   const structureElements = useMemo<ElementDefinition[]>(
-    () => buildCytoscapeStructureElements(graphState),
-    [graphState.nodeMetaById, graphState.visibleEdges, graphState.visibleNodes]
+    () => buildCytoscapeStructureElements(graphState, showFamilies),
+    [graphState.nodeMetaById, graphState.visibleEdges, graphState.visibleNodes, showFamilies]
   );
 
   useEffect(() => {
@@ -507,12 +562,26 @@ function RelationshipsGraphCanvas({
       elements: [],
     });
 
-    cy.on("tap", "node", (event) => {
+    cy.on("tap", "node:childless", (event) => {
       onOpenNodeRef.current(event.target.id());
     });
 
     cyRef.current = cy;
+    // Keep the graph sized to its container as the window or layout changes. If the container had
+    // no size when the nodes were laid out, fit them once it does, or they stay off screen.
+    let hadSize = containerRef.current.clientWidth > 0 && containerRef.current.clientHeight > 0;
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      const hasSize = entry.contentRect.width > 0 && entry.contentRect.height > 0;
+      cy.resize();
+      if (hasSize && !hadSize) {
+        const visible = cy.elements(":visible");
+        if (visible.length > 0) cy.fit(visible, 42);
+      }
+      hadSize = hasSize;
+    });
+    resizeObserver.observe(containerRef.current);
     return () => {
+      resizeObserver.disconnect();
       cy.destroy();
       cyRef.current = null;
     };
@@ -524,7 +593,7 @@ function RelationshipsGraphCanvas({
 
     cy.elements().remove();
     cy.add(structureElements);
-    runLowCrossingLayout(cy);
+    runFamilyLayout(cy);
     queueMicrotask(() => {
       if (cy.destroyed()) return;
       const visible = cy.elements(":visible");
@@ -542,11 +611,13 @@ function RelationshipsGraphCanvas({
   }, [focusState, graphState.nodeMetaById]);
 
   return (
-    <div className="relationships-graph relative h-[calc(100vh-15rem)] min-h-[38rem] bg-[radial-gradient(circle_at_50%_40%,rgba(255,255,255,0.08),transparent_24%),linear-gradient(180deg,#11151c,#0b0e13)]">
+    <div className="relationships-graph absolute inset-0 bg-[var(--color-card)]">
       <div ref={containerRef} className="h-full w-full" />
       <GraphFilterMenu
         showIsolated={showIsolated}
         onShowIsolatedChange={onShowIsolatedChange}
+        showFamilies={showFamilies}
+        onShowFamiliesChange={onShowFamiliesChange}
       />
       <GraphControlsRail
         onZoomIn={() => {
@@ -576,7 +647,7 @@ function RelationshipsGraphCanvas({
   );
 }
 
-function RelationshipModal({
+function RelationshipPanel({
   mod,
   mods,
   graphEdges,
@@ -694,193 +765,201 @@ function RelationshipModal({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[min(85vh,48rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]">
-        {!mod ? null : (
-          <>
-            <DialogHeader>
-              <DialogTitle>{getModDisplayName(mod)}</DialogTitle>
-              <DialogDescription className="sr-only">Relationships for {getModDisplayName(mod)}</DialogDescription>
-            </DialogHeader>
-
-            <div className="min-h-0 space-y-3 overflow-y-auto pr-2 [scrollbar-color:var(--color-border)_transparent] [scrollbar-width:thin]">
-              <div className="grid items-start gap-5 sm:grid-cols-2">
-                <table className="w-full table-fixed border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-[var(--color-border)]">
-                      <th scope="col" className="font-medium">
-                        <div className="flex items-center justify-between gap-2 pb-1">
-                          <span>Required by</span>
-                          <button
-                            ref={requiredByTriggerRef}
-                            type="button"
-                            aria-label={requiredByPickerOpen ? "Close Required by selector" : "Add Required by mod"}
-                            aria-expanded={requiredByPickerOpen}
-                            aria-controls="required-by-add-picker"
-                            onClick={() => setRequiredByPickerOpen((current) => !current)}
-                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--color-muted-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"
-                          >
-                            <Plus aria-hidden="true" className={`h-4 w-4 transition-transform duration-200 motion-reduce:transition-none ${requiredByPickerOpen ? "rotate-45" : ""}`} />
-                          </button>
-                        </div>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td className="p-0">
-                        <RelatedModPicker
-                          id="required-by-add-picker"
-                          expanded={requiredByPickerOpen}
-                          onClose={() => {
-                            setRequiredByPickerOpen(false);
-                            requestAnimationFrame(() => requiredByTriggerRef.current?.focus());
-                          }}
-                          value=""
-                          options={relationshipOptions}
-                          disabledIds={requiredByLinks.map((link) => link.modId).concat(draftRequiredByIds)}
-                          onChange={(sourceId) => {
-                            if (removedRequiredByIds.includes(sourceId)) {
-                              setRemovedRequiredByIds((current) => current.filter((id) => id !== sourceId));
-                            } else {
-                              setDraftRequiredByIds((current) => [...current, sourceId]);
-                            }
-                          }}
-                          placeholder="Add a mod..."
-                          ariaLabel="Add a mod that requires this mod"
-                        />
-                      </td>
-                    </tr>
-                    {draftRequiredByIds.map((sourceId) => (
-                      <tr key={sourceId} className="group border-b border-[var(--color-border)]/50">
-                        <td className="py-1.5">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="min-w-0 flex-1 truncate">
-                              {relationshipOptions.find((candidate) => candidate.id === sourceId)?.metadata?.name ?? relationshipOptions.find((candidate) => candidate.id === sourceId)?.fileName ?? "Unknown mod"}
-                            </span>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8 shrink-0 bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
-                              onClick={() => setDraftRequiredByIds((current) => current.filter((id) => id !== sourceId))}
-                              aria-label="Remove pending required-by mod"
-                            >
-                              <X aria-hidden="true" className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                    {requiredByLinks.map((link) => (
-                      <tr key={link.id} className="group border-b border-[var(--color-border)]/50 last:border-0">
-                        <td className="py-1.5">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="min-w-0 flex-1 truncate">{link.name}</span>
-                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100" onClick={() => setRemovedRequiredByIds((current) => [...current, link.modId])} aria-label={`Remove ${link.name} from Required by`}><X aria-hidden="true" className="h-4 w-4" /></Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                <table className="w-full table-fixed border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-[var(--color-border)]">
-                      <th scope="col" className="font-medium">
-                        <div className="flex items-center justify-between gap-2 pb-1">
-                          <span>Requires</span>
-                          <button
-                            ref={requiresTriggerRef}
-                            type="button"
-                            aria-label={requiresPickerOpen ? "Close Requires selector" : "Add Requires mod"}
-                            aria-expanded={requiresPickerOpen}
-                            aria-controls="requires-add-picker"
-                            onClick={() => setRequiresPickerOpen((current) => !current)}
-                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--color-muted-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"
-                          >
-                            <Plus aria-hidden="true" className={`h-4 w-4 transition-transform duration-200 motion-reduce:transition-none ${requiresPickerOpen ? "rotate-45" : ""}`} />
-                          </button>
-                        </div>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td className="p-0">
-                        <RelatedModPicker
-                          id="requires-add-picker"
-                          expanded={requiresPickerOpen}
-                          onClose={() => {
-                            setRequiresPickerOpen(false);
-                            requestAnimationFrame(() => requiresTriggerRef.current?.focus());
-                          }}
-                          value=""
-                          options={relationshipOptions}
-                          disabledIds={requiresLinks.map((link) => link.modId).concat(draftRelatedMods.map((row) => row.targetModId))}
-                          onChange={(targetModId) => {
-                            if (removedRequiresIds.includes(targetModId)) {
-                              setRemovedRequiresIds((current) => current.filter((id) => id !== targetModId));
-                            } else {
-                              setDraftRelatedMods((current) => [...current, { targetModId, relationshipType: "dependency" }]);
-                              setRemovedOutgoingIds((current) => current.filter((id) => id !== targetModId));
-                            }
-                          }}
-                          placeholder="Add a mod..."
-                          ariaLabel="Add a mod required by this mod"
-                        />
-                      </td>
-                    </tr>
-                    {requiresLinks.map((link) => (
-                      <tr key={link.id} className="group border-b border-[var(--color-border)]/50">
-                        <td className="py-1.5">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="min-w-0 flex-1 truncate">{link.name}</span>
-                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100" onClick={() => setRemovedRequiresIds((current) => [...current, link.modId])} aria-label={`Remove ${link.name} from Requires`}><X aria-hidden="true" className="h-4 w-4" /></Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                    {requiresDraftRows.map(({ row, index }) => (
-                      <tr key={`${row.targetModId || "new"}-${index}`} className="group border-b border-[var(--color-border)]/50 last:border-0">
-                        <td className="py-1.5">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="min-w-0 flex-1 truncate">{relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.metadata?.name ?? relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.fileName ?? "Unknown mod"}</span>
-                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 bg-transparent transition-opacity hover:bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100" onClick={() => removeRelatedMod(index)} aria-label={`Remove relationship with ${relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.metadata?.name ?? "selected mod"}`}><X aria-hidden="true" className="h-4 w-4" /></Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {(relatedLinks.length > 0 || relatedDraftRows.length > 0) && (
-                <div className="space-y-2 pt-2 text-sm">
-                  <p className="font-medium">Related to</p>
-                  <ul className="list-disc space-y-1 pl-6">
-                    {relatedLinks.map((link) => <li key={link.id}>{link.name}</li>)}
-                    {relatedDraftRows.map(({ row, index }) => (
-                      <li key={`${row.targetModId}-${index}`} className="group">
-                        <span>{relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.metadata?.name ?? relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.fileName ?? "Unknown mod"}</span>
-                        <Button type="button" variant="ghost" size="icon" className="ml-2 h-7 w-7 bg-transparent" onClick={() => removeRelatedMod(index)} aria-label="Remove relationship"><X aria-hidden="true" className="h-4 w-4" /></Button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {saveError && <p role="alert" className="text-sm text-[var(--color-destructive)]">{saveError}</p>}
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button type="button" onClick={handleSaveRelationships} disabled={saving || !hasChanges}>
-                <Save className="h-4 w-4" />
-                Save
+    <aside
+      aria-label={mod ? `Relationships for ${getModDisplayName(mod)}` : "Relationships"}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) onOpenChange(false);
+      }}
+      className="flex h-full w-[min(400px,calc(100vw-8rem))] flex-col rounded-sm border border-[var(--color-border)] bg-[var(--color-card)] shadow-xl shadow-black/35"
+    >
+      {!mod ? null : (
+        <>
+          <div className="flex h-16 shrink-0 items-center gap-2 border-b border-[var(--color-border)] pl-6 pr-3">
+            <h3 className="min-w-0 flex-1 truncate font-semibold">{getModDisplayName(mod)}</h3>
+            <Tooltip content="Close panel">
+              <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => onOpenChange(false)} aria-label="Close panel">
+                <X aria-hidden="true" className="h-4 w-4" />
               </Button>
+            </Tooltip>
+          </div>
+
+          <div key={mod.id} className="modly-panel-content-enter min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-4 [scrollbar-color:var(--color-border)_transparent] [scrollbar-width:thin]">
+            <div className="grid items-start gap-5">
+              <table className="w-full table-fixed border-collapse text-left text-sm">
+                <thead>
+                  <tr>
+                    <th scope="col" className="text-base font-semibold text-[var(--color-foreground)]">
+                      <div className="flex items-center justify-between gap-2 pb-1">
+                        <span>Required by</span>
+                        <button
+                          ref={requiredByTriggerRef}
+                          type="button"
+                          aria-label={requiredByPickerOpen ? "Close Required by selector" : "Add Required by mod"}
+                          aria-expanded={requiredByPickerOpen}
+                          aria-controls="required-by-add-picker"
+                          onClick={() => setRequiredByPickerOpen((current) => !current)}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--color-muted-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"
+                        >
+                          <Plus aria-hidden="true" className={`h-4 w-4 transition-transform duration-200 motion-reduce:transition-none ${requiredByPickerOpen ? "rotate-45" : ""}`} />
+                        </button>
+                      </div>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="p-0">
+                      <RelatedModPicker
+                        id="required-by-add-picker"
+                        expanded={requiredByPickerOpen}
+                        onClose={() => {
+                          setRequiredByPickerOpen(false);
+                          requestAnimationFrame(() => requiredByTriggerRef.current?.focus());
+                        }}
+                        value=""
+                        options={relationshipOptions}
+                        disabledIds={requiredByLinks.map((link) => link.modId).concat(draftRequiredByIds)}
+                        onChange={(sourceId) => {
+                          if (removedRequiredByIds.includes(sourceId)) {
+                            setRemovedRequiredByIds((current) => current.filter((id) => id !== sourceId));
+                          } else {
+                            setDraftRequiredByIds((current) => [...current, sourceId]);
+                          }
+                        }}
+                        placeholder="Add a mod..."
+                        ariaLabel="Add a mod that requires this mod"
+                      />
+                    </td>
+                  </tr>
+                  {draftRequiredByIds.map((sourceId) => (
+                    <tr key={sourceId} className="modly-tree-row group">
+                      <td className="py-1.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate">
+                            {relationshipOptions.find((candidate) => candidate.id === sourceId)?.metadata?.name ?? relationshipOptions.find((candidate) => candidate.id === sourceId)?.fileName ?? "Unknown mod"}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 shrink-0 bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+                            onClick={() => setDraftRequiredByIds((current) => current.filter((id) => id !== sourceId))}
+                            aria-label="Remove pending required-by mod"
+                          >
+                            <X aria-hidden="true" className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {requiredByLinks.map((link) => (
+                    <tr key={link.id} className="modly-tree-row group">
+                      <td className="py-1.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate">{link.name}</span>
+                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100" onClick={() => setRemovedRequiredByIds((current) => [...current, link.modId])} aria-label={`Remove ${link.name} from Required by`}><X aria-hidden="true" className="h-4 w-4" /></Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <table className="w-full table-fixed border-collapse text-left text-sm">
+                <thead>
+                  <tr>
+                    <th scope="col" className="text-base font-semibold text-[var(--color-foreground)]">
+                      <div className="flex items-center justify-between gap-2 pb-1">
+                        <span>Requires</span>
+                        <button
+                          ref={requiresTriggerRef}
+                          type="button"
+                          aria-label={requiresPickerOpen ? "Close Requires selector" : "Add Requires mod"}
+                          aria-expanded={requiresPickerOpen}
+                          aria-controls="requires-add-picker"
+                          onClick={() => setRequiresPickerOpen((current) => !current)}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--color-muted-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"
+                        >
+                          <Plus aria-hidden="true" className={`h-4 w-4 transition-transform duration-200 motion-reduce:transition-none ${requiresPickerOpen ? "rotate-45" : ""}`} />
+                        </button>
+                      </div>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="p-0">
+                      <RelatedModPicker
+                        id="requires-add-picker"
+                        expanded={requiresPickerOpen}
+                        onClose={() => {
+                          setRequiresPickerOpen(false);
+                          requestAnimationFrame(() => requiresTriggerRef.current?.focus());
+                        }}
+                        value=""
+                        options={relationshipOptions}
+                        disabledIds={requiresLinks.map((link) => link.modId).concat(draftRelatedMods.map((row) => row.targetModId))}
+                        onChange={(targetModId) => {
+                          if (removedRequiresIds.includes(targetModId)) {
+                            setRemovedRequiresIds((current) => current.filter((id) => id !== targetModId));
+                          } else {
+                            setDraftRelatedMods((current) => [...current, { targetModId, relationshipType: "dependency" }]);
+                            setRemovedOutgoingIds((current) => current.filter((id) => id !== targetModId));
+                          }
+                        }}
+                        placeholder="Add a mod..."
+                        ariaLabel="Add a mod required by this mod"
+                      />
+                    </td>
+                  </tr>
+                  {requiresLinks.map((link) => (
+                    <tr key={link.id} className="modly-tree-row group">
+                      <td className="py-1.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate">{link.name}</span>
+                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100" onClick={() => setRemovedRequiresIds((current) => [...current, link.modId])} aria-label={`Remove ${link.name} from Requires`}><X aria-hidden="true" className="h-4 w-4" /></Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {requiresDraftRows.map(({ row, index }) => (
+                    <tr key={`${row.targetModId || "new"}-${index}`} className="modly-tree-row group">
+                      <td className="py-1.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate">{relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.metadata?.name ?? relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.fileName ?? "Unknown mod"}</span>
+                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 bg-transparent transition-opacity hover:bg-transparent sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100" onClick={() => removeRelatedMod(index)} aria-label={`Remove relationship with ${relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.metadata?.name ?? "selected mod"}`}><X aria-hidden="true" className="h-4 w-4" /></Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+            {(relatedLinks.length > 0 || relatedDraftRows.length > 0) && (
+              <div className="space-y-2 pt-2 text-sm">
+                <p className="font-medium">Related to</p>
+                <ul className="list-disc space-y-1 pl-6">
+                  {relatedLinks.map((link) => <li key={link.id}>{link.name}</li>)}
+                  {relatedDraftRows.map(({ row, index }) => (
+                    <li key={`${row.targetModId}-${index}`} className="group">
+                      <span>{relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.metadata?.name ?? relationshipOptions.find((candidate) => candidate.id === row.targetModId)?.fileName ?? "Unknown mod"}</span>
+                      <Button type="button" variant="ghost" size="icon" className="ml-2 h-7 w-7 bg-transparent" onClick={() => removeRelatedMod(index)} aria-label="Remove relationship"><X aria-hidden="true" className="h-4 w-4" /></Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {saveError && <p role="alert" className="text-sm text-[var(--color-destructive)]">{saveError}</p>}
+          </div>
+          <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--color-border)] px-6 py-3">
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="button" onClick={handleSaveRelationships} disabled={saving || !hasChanges}>
+              <Save className="h-4 w-4" />
+              Save
+            </Button>
+          </div>
+        </>
+      )}
+    </aside>
   );
 }
 
@@ -912,13 +991,7 @@ function RelatedModPicker({
   );
 
   useEffect(() => {
-    if (!expanded) {
-      setMenuOpen(false);
-      return;
-    }
-    const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280;
-    const timer = window.setTimeout(() => setMenuOpen(true), delay);
-    return () => window.clearTimeout(timer);
+    if (!expanded) setMenuOpen(false);
   }, [expanded]);
 
   const handleSelect = (targetModId: string) => {
@@ -979,7 +1052,7 @@ function getNodeMonogram(label: string) {
 }
 
 function buildMonogramDataUri(monogram: string) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="white" font-family="Segoe UI, sans-serif" font-size="24" font-weight="700">${escapeHtml(monogram.toUpperCase())}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="white" font-family="Segoe UI, sans-serif" font-size="24" font-weight="700">${escapeHtml(monogram.toUpperCase())}</text></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
@@ -1063,9 +1136,16 @@ function buildGraphFocusState(
   };
 }
 
-function buildCytoscapeStructureElements(graphState: DerivedGraphState): ElementDefinition[] {
+function buildCytoscapeStructureElements(graphState: DerivedGraphState, showFamilies: boolean): ElementDefinition[] {
   const elements: ElementDefinition[] = [];
   const { nodeMetaById, visibleNodes, visibleEdges } = graphState;
+  const { familyByNodeId, families } = !showFamilies ? { familyByNodeId: new Map<string, string>(), families: [] } : buildModFamilies(
+    visibleNodes.filter((node) => nodeMetaById.has(node.id)).map((node) => ({ id: node.id, label: nodeMetaById.get(node.id)!.label })),
+    visibleEdges
+  );
+  for (const family of families) {
+    elements.push({ data: { id: family.id, label: family.label } });
+  }
 
   for (const node of visibleNodes) {
     const meta = nodeMetaById.get(node.id);
@@ -1073,6 +1153,7 @@ function buildCytoscapeStructureElements(graphState: DerivedGraphState): Element
     elements.push({
       data: {
         id: node.id,
+        parent: familyByNodeId.get(node.id),
         label: meta.label,
         role: meta.role,
         size: meta.size,
@@ -1107,7 +1188,10 @@ function applyGraphFocusState(
   const focused = !!focusedNodeId;
 
   cy.batch(() => {
-    cy.nodes().forEach((node) => {
+    cy.nodes(":parent").forEach((family) => {
+      family.toggleClass("dimmed", focused && !family.children().nodes().toArray().some((child) => highlightedNodeIds.has(child.id())));
+    });
+    cy.nodes(":childless").forEach((node) => {
       const meta = nodeMetaById.get(node.id());
       const isNeighbor = highlightedNodeIds.has(node.id());
       const isFocused = focusedNodeId === node.id();
@@ -1132,76 +1216,120 @@ function applyGraphFocusState(
   });
 }
 
-function buildCytoscapeLayout(numIter: number): LayoutOptions {
-  return {
-    name: "cose",
+// Force layout (fcose) where each family is a compound node, so related mods stay inside their own
+// area and unrelated mods never sit between them. Greedy sampling keeps the picture the same on
+// every rebuild; tiling packs mods with no relationships neatly.
+function runFamilyLayout(cy: Core) {
+  cy.layout({
+    name: "fcose",
+    quality: "proof",
+    randomize: true,
+    samplingType: false,
     animate: false,
     fit: false,
-    randomize: true,
-    padding: 42,
-    componentSpacing: 180,
-    nodeRepulsion: (node) => {
-      const role = node.data("role") as GraphNodeRole;
-      return role === "connected" ? 840000 : 420000;
-    },
-    idealEdgeLength: 155,
-    edgeElasticity: 110,
-    gravity: 0.32,
-    nestingFactor: 0.75,
-    numIter,
-    initialTemp: 180,
-    coolingFactor: 0.93,
-    minTemp: 1,
-  };
+    packComponents: true,
+    tile: true,
+    tilingPaddingVertical: 24,
+    tilingPaddingHorizontal: 24,
+    nodeSeparation: 90,
+    idealEdgeLength: 110,
+    edgeElasticity: 0.45,
+    nodeRepulsion: 9000,
+    nestingFactor: 0.1,
+    gravity: 0.25,
+    gravityCompound: 1.2,
+    gravityRangeCompound: 1.5,
+    numIter: 2500,
+  } as LayoutOptions).run();
 }
 
-function runLowCrossingLayout(cy: Core) {
-  const attempts = cy.nodes().length > 250 || cy.edges().length > 500 ? 1 : 3;
-  let bestCrossings = Infinity;
-  let bestLength = Infinity;
-  let bestPositions = new Map<string, { x: number; y: number }>();
+// Families: mods linked to each other once shared libraries are set aside, plus mods sharing a name
+// prefix ("[Let's Do] ...", "YUNG's ...") within the same connected group. A library joins a family
+// only when every mod that requires it is in that family. Families of one mod get no area.
+const FAMILY_PREFIX_MIN = 3;
+const LIBRARY_MIN_DEPENDENTS = 3;
 
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    cy.layout(buildCytoscapeLayout(attempts === 1 ? 1400 : 500)).run();
-    const edges = cy.edges().map((edge) => ({
-      sourceId: edge.source().id(),
-      targetId: edge.target().id(),
-      source: edge.source().position(),
-      target: edge.target().position(),
-    }));
-    let crossings = 0;
-    let length = 0;
+function buildModFamilies(nodes: { id: string; label: string }[], edges: ModRelationshipEdge[]) {
+  const ids = new Set(nodes.map((node) => node.id));
+  const links = edges.filter((edge) => ids.has(edge.sourceModId) && ids.has(edge.targetModId));
+  const dependents = new Map<string, Set<string>>();
+  const requires = new Set<string>();
+  for (const edge of links) {
+    if (!dependents.has(edge.targetModId)) dependents.set(edge.targetModId, new Set());
+    dependents.get(edge.targetModId)!.add(edge.sourceModId);
+    requires.add(edge.sourceModId);
+  }
+  const libraries = new Set(
+    [...ids].filter((id) => (dependents.get(id)?.size ?? 0) >= LIBRARY_MIN_DEPENDENTS && !requires.has(id))
+  );
 
-    for (let i = 0; i < edges.length; i += 1) {
-      const first = edges[i];
-      length += Math.hypot(first.target.x - first.source.x, first.target.y - first.source.y);
-      for (let j = i + 1; j < edges.length; j += 1) {
-        const second = edges[j];
-        if (first.sourceId === second.sourceId || first.sourceId === second.targetId ||
-            first.targetId === second.sourceId || first.targetId === second.targetId) continue;
-        if (pointSide(first.source, first.target, second.source) * pointSide(first.source, first.target, second.target) < 0 &&
-            pointSide(second.source, second.target, first.source) * pointSide(second.source, second.target, first.target) < 0) {
-          crossings += 1;
-        }
-      }
-    }
+  const makeSets = () => {
+    const parent = new Map([...ids].map((id) => [id, id]));
+    const find = (id: string): string => {
+      const next = parent.get(id)!;
+      if (next === id) return id;
+      const root = find(next);
+      parent.set(id, root);
+      return root;
+    };
+    const union = (a: string, b: string) => parent.set(find(a), find(b));
+    return { find, union };
+  };
 
-    if (crossings < bestCrossings || (crossings === bestCrossings && length < bestLength)) {
-      bestCrossings = crossings;
-      bestLength = length;
-      bestPositions = new Map(cy.nodes().map((node) => [node.id(), { ...node.position() }]));
-    }
-    if (bestCrossings === 0) break;
+  const connected = makeSets();
+  for (const edge of links) connected.union(edge.sourceModId, edge.targetModId);
+
+  const family = makeSets();
+  for (const edge of links) {
+    if (!libraries.has(edge.sourceModId) && !libraries.has(edge.targetModId)) family.union(edge.sourceModId, edge.targetModId);
   }
 
-  cy.batch(() => {
-    cy.nodes().forEach((node) => {
-      const position = bestPositions.get(node.id());
-      if (position) node.position(position);
-    });
-  });
+  const labelById = new Map(nodes.map((node) => [node.id, node.label]));
+  const prefixGroups = new Map<string, string[]>();
+  for (const node of nodes) {
+    const prefix = familyPrefix(node.label);
+    if (!prefix || libraries.has(node.id) || !requires.has(node.id) && !dependents.has(node.id)) continue;
+    const key = `${connected.find(node.id)}:${prefix}`;
+    prefixGroups.set(key, [...(prefixGroups.get(key) ?? []), node.id]);
+  }
+  for (const members of prefixGroups.values()) {
+    if (members.length >= FAMILY_PREFIX_MIN) members.slice(1).forEach((id) => family.union(members[0], id));
+  }
+
+  for (const library of libraries) {
+    const users = [...(dependents.get(library) ?? [])];
+    const roots = new Set(users.map((id) => family.find(id)));
+    if (roots.size === 1 && users.every((id) => !libraries.has(id))) family.union(library, users[0]);
+  }
+
+  const members = new Map<string, string[]>();
+  for (const id of ids) members.set(family.find(id), [...(members.get(family.find(id)) ?? []), id]);
+  const familyByNodeId = new Map<string, string>();
+  const families: { id: string; label: string }[] = [];
+  for (const [root, group] of members) {
+    if (group.length < 2) continue;
+    const id = `family:${root}`;
+    group.forEach((nodeId) => familyByNodeId.set(nodeId, id));
+    families.push({ id, label: familyLabel(group, labelById, dependents) });
+  }
+  return { familyByNodeId, families };
 }
 
-function pointSide(a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }) {
-  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+function familyPrefix(label: string) {
+  const bracket = label.match(/^\[([^\]]+)\]/);
+  if (bracket) return bracket[1].replace(/\s+addon$/i, "").trim();
+  const firstWord = label.split(/\s+/)[0] ?? "";
+  return firstWord.length >= 3 && /^[A-Z]/.test(firstWord) ? firstWord : null;
+}
+
+function familyLabel(group: string[], labelById: Map<string, string>, dependents: Map<string, Set<string>>) {
+  const counts = new Map<string, number>();
+  for (const id of group) {
+    const prefix = familyPrefix(labelById.get(id) ?? "");
+    if (prefix) counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+  }
+  const [topPrefix, topCount] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? [null, 0];
+  if (topPrefix && topCount * 2 >= group.length) return topPrefix;
+  const hub = [...group].sort((a, b) => (dependents.get(b)?.size ?? 0) - (dependents.get(a)?.size ?? 0))[0];
+  return labelById.get(hub) ?? "Group";
 }

@@ -1618,6 +1618,55 @@ mod tests {
     }
 
     #[test]
+    fn group_update_restored_in_reverse_leaves_pack_unchanged() {
+        // A grouped update (update one mod, add its new library) that is undone after a later
+        // step fails: restoring the backups newest-first must leave the files and records as before.
+        let f = Fixture::new();
+        let old = f.root.join("game/mods/lib-user.jar");
+        f.jar(&old, "lib_user", "1.0.0");
+        let id = f.saved_mod(&old);
+        let before_hash = hash_file(&old).unwrap();
+        let mods_before = f.state.db.list_mods(&f.instance_id).unwrap().len();
+
+        let candidate = f.root.join("lib-user-2.jar");
+        f.jar(&candidate, "lib_user", "2.0.0");
+        let update = preview_change(
+            &f.state,
+            f.request(ChangeKind::Update, Some(id.clone()), Some(&candidate)),
+            None,
+        )
+        .unwrap();
+        let updated = apply_change(&f.state, &update.id).unwrap();
+        let library = f.root.join("library.jar");
+        f.jar(&library, "library", "1.0.0");
+        let add = preview_change(
+            &f.state,
+            f.request(ChangeKind::Add, None, Some(&library)),
+            None,
+        )
+        .unwrap();
+        let added = apply_change(&f.state, &add.id).unwrap();
+        assert_eq!(f.state.db.list_mods(&f.instance_id).unwrap().len(), mods_before + 1);
+
+        for backup in [&added, &updated] {
+            let restored =
+                restore_backup(&f.state, &f.instance_id, backup.backup_id.as_deref().unwrap())
+                    .unwrap();
+            assert!(restored.verified);
+        }
+
+        assert_eq!(hash_file(&old).unwrap(), before_hash);
+        assert!(!f.root.join("game/mods/lib-user-2.jar").exists());
+        assert!(!f.root.join("game/mods/library.jar").exists());
+        let mods = f.state.db.list_mods(&f.instance_id).unwrap();
+        assert_eq!(mods.len(), mods_before);
+        assert_eq!(
+            f.state.db.get_mod_by_id(&id).unwrap().unwrap().metadata.unwrap().version,
+            "1.0.0"
+        );
+    }
+
+    #[test]
     fn update_same_filename_can_restore_original_file_and_record() {
         let f = Fixture::new();
         let old = f.root.join("game/mods/example.jar");

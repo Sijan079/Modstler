@@ -33,18 +33,6 @@ export function useScoutProfileGenerationAvailable() {
   return useQuery({ queryKey: ["scout-profile-generation-available"], queryFn: api.scout.profileGenerationAvailable, staleTime: Infinity });
 }
 
-export function useGenerateScoutPackProfile() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: api.scout.generateProfile,
-    onSuccess: (profile) => {
-      queryClient.setQueryData(["scout-profile", profile.targetId], profile);
-      queryClient.removeQueries({ queryKey: ["scout-recommendations", profile.targetId] });
-      queryClient.invalidateQueries({ queryKey: ["scout-analysis", profile.targetId] });
-    },
-  });
-}
-
 export function useScoutRecommendations(targetId: string | null) {
   return useQuery({
     queryKey: ["scout-recommendations", targetId],

@@ -15,6 +15,28 @@ use crate::services::change_plan::list_change_history;
 use crate::services::pack_truth::scan_pack_truth;
 use crate::state::AppState;
 
+/// The newest `crash-*.txt` in `<game_dir>/crash-reports`, with when it was written.
+pub fn latest_crash_report(game_dir: &Path) -> Result<Option<(std::path::PathBuf, std::time::SystemTime)>> {
+    let dir = game_dir.join("crash-reports");
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let mut newest: Option<(std::path::PathBuf, std::time::SystemTime)> = None;
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if !path.is_file() || !name.starts_with("crash-") || !name.ends_with(".txt") {
+            continue;
+        }
+        let modified = entry.metadata()?.modified()?;
+        if newest.as_ref().map_or(true, |(_, time)| modified > *time) {
+            newest = Some((path, modified));
+        }
+    }
+    Ok(newest)
+}
+
 const MAX_REPORT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_FRAMES: usize = 80;
 const MAX_PARSED_LINES: usize = 100_000;
@@ -470,6 +492,23 @@ mod tests {
     use crate::models::mod_metadata::{LoaderKind, ModMetadata, ModSide};
     use crate::models::pack_truth::{DeclaredRelationship, ObservedMod, ParseStatus};
     use crate::services::database::Database;
+
+    #[test]
+    fn latest_crash_report_picks_the_newest_crash_file() {
+        let root = std::env::temp_dir().join(format!("modly-crash-latest-{}", uuid::Uuid::new_v4()));
+        assert!(latest_crash_report(&root).unwrap().is_none());
+        let dir = root.join("crash-reports");
+        fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("crash-2026-01-01_10.00.00-client.txt");
+        let new = dir.join("crash-2026-01-02_10.00.00-client.txt");
+        fs::write(&old, "old").unwrap();
+        fs::write(dir.join("notes.txt"), "not a crash").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&new, "new").unwrap();
+        let (path, _) = latest_crash_report(&root).unwrap().unwrap();
+        assert_eq!(path, new);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     fn instance() -> Instance {
         Instance {

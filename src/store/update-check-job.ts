@@ -64,16 +64,25 @@ function runUpdateCheckJob(instanceId: string, instanceName: string, queryClient
     try {
       const targets = await api.updates.listTargets(instanceId);
       useUpdateCheckJob.setState({ total: targets.length });
+      // A check that fails (offline, Modrinth down) keeps the mod's last good result instead of
+      // wiping it to unknown.
+      const previous = await api.updates.latest(instanceId).catch(() => null);
+      const previousById = new Map((previous?.rows ?? []).map((row) => [row.itemId, row]));
+      let failed = 0;
       const rows: UpdateRow[] = [];
       for (const [index, target] of targets.entries()) {
         await pauseGate.wait(() => useUpdateCheckJob.getState().pauseRequested, (paused) => useUpdateCheckJob.setState({ paused }));
         if (useUpdateCheckJob.getState().cancelRequested) break;
         useUpdateCheckJob.setState({ currentMod: target.fileName });
-        try {
-          rows.push(await api.updates.checkTarget({ instanceId, itemId: target.itemId }));
-        } catch (error) {
-          rows.push(buildErrorRow(target, error));
+        let row = await checkWithRetry(instanceId, target);
+        if (row.status === "error") {
+          failed += 1;
+          const prior = previousById.get(target.itemId);
+          if (prior && prior.status !== "error" && prior.fileName === target.fileName) {
+            row = { ...prior, message: `Check failed (${row.message ?? "unknown error"}); showing the previous result.` };
+          }
         }
+        rows.push(row);
         useUpdateCheckJob.setState({ processed: index + 1 });
       }
       if (useUpdateCheckJob.getState().cancelRequested) {
@@ -88,8 +97,7 @@ function runUpdateCheckJob(instanceId: string, instanceName: string, queryClient
       useUpdateCheckJob.setState({ phase: "saving", currentMod: "Saving results" });
       const saved = await api.updates.saveCheck(instanceId, rows);
       useModUpdateJob.setState({ updatedRows: [] });
-      const failed = saved.rows.filter((row) => row.status === "error").length;
-      useUpdateCheckJob.setState({ status: failed ? "error" : "success", saved, error: failed ? `${failed} mod check${failed === 1 ? "" : "s"} failed. Review the results in Updates.` : null, currentMod: "" });
+      useUpdateCheckJob.setState({ status: failed ? "error" : "success", saved, error: failed ? `${failed} mod check${failed === 1 ? "" : "s"} failed. Previous results were kept where available.` : null, currentMod: "" });
       void queryClient.invalidateQueries({ queryKey: ["pack-health", instanceId] });
       void queryClient.invalidateQueries({ queryKey: ["logs"] });
     } catch (error) {
@@ -110,6 +118,21 @@ export function startUpdateCheckJob(instanceId: string, instanceName: string, qu
     store: useUpdateCheckJob,
     start: () => runUpdateCheckJob(instanceId, instanceName, queryClient),
   });
+}
+
+/** Checks one mod, trying twice more after a failure (brief network or Modrinth outages). */
+async function checkWithRetry(instanceId: string, target: UpdateTarget): Promise<UpdateRow> {
+  let row: UpdateRow = buildErrorRow(target, "Not checked");
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
+    try {
+      row = await api.updates.checkTarget({ instanceId, itemId: target.itemId });
+    } catch (error) {
+      row = buildErrorRow(target, error);
+    }
+    if (row.status !== "error" || useUpdateCheckJob.getState().cancelRequested) break;
+  }
+  return row;
 }
 
 function buildErrorRow(target: UpdateTarget, error: unknown): UpdateRow {

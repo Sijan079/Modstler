@@ -1,6 +1,6 @@
-import type { Instance, ObservedMod, PackArchiveIssue, PackTruth, SavedUpdateCheck } from "@/lib/types";
+import type { CrashAnalysis, Instance, ObservedMod, PackArchiveIssue, PackTruth, SavedUpdateCheck } from "@/lib/types";
 
-export type HealthCategory = "Compatibility" | "Dependencies" | "Integrity" | "Updates" | "Orphans" | "Metadata";
+export type HealthCategory = "Crashes" | "Compatibility" | "Dependencies" | "Integrity" | "Updates" | "Orphans" | "Metadata";
 export type HealthCertainty = "confirmed" | "knownIncompatibility" | "possible" | "unknown";
 export type HealthSeverity = "error" | "warning" | "info";
 
@@ -15,6 +15,32 @@ export interface HealthFinding {
   evidence: string[];
   remediation: string;
   filePaths: string[];
+  /** A one-click action for this finding; absent on checks saved before fixes existed. */
+  fix?: HealthFix;
+}
+
+export type HealthFix =
+  /** Install or change the required mod so the requirement is met (missing mod or pinned version). */
+  | { kind: "requirement"; key: string; dependentPath: string; targetModId: string; range: string | null }
+  /** Swap the mod for a build made for this instance's loader and Minecraft version. */
+  | { kind: "replace"; filePath: string }
+  | { kind: "enable"; filePath: string }
+  | { kind: "disable"; filePath: string }
+  | { kind: "openLogs" }
+  | { kind: "remove"; filePaths: string[] }
+  | { kind: "openUpdates" };
+
+/** Identifies one "dependent needs target" requirement across health checks and the resolver. */
+/** The newest crash report and whether the pack has changed since the game crashed. */
+export interface CrashEvidence {
+  analysis: CrashAnalysis;
+  reportPath: string;
+  crashedAt: string;
+  changedSince: boolean;
+}
+
+export function requirementKey(dependentModId: string, targetModId: string) {
+  return `${dependentModId.toLowerCase()}>${targetModId.toLowerCase()}`;
 }
 
 export interface PackHealthResult {
@@ -118,6 +144,20 @@ function compareVersion(version: string, boundary: string): number | null {
   return 0;
 }
 
+/** Whether `version` is the excluded end point of a range like "[1.21, 1.21.1)". */
+function rangeEndsAt(range: string, version: string) {
+  return range.split(/[,\s]+/).some((part) => part.replace(/[[\]()]/g, "") === version && /\)$/.test(part));
+}
+
+/** Removes all but the newest copy, when every copy is the same mod with a comparable version. */
+function olderCopies(id: string, mods: ObservedMod[]): HealthFix | undefined {
+  if (!mods.every((mod) => mod.observed?.modId?.toLowerCase() === id)) return undefined;
+  const sorted = [...mods];
+  if (sorted.some((a) => sorted.some((b) => compareVersion(a.observed!.version, b.observed!.version) === null))) return undefined;
+  sorted.sort((a, b) => compareVersion(b.observed!.version, a.observed!.version) ?? 0);
+  return { kind: "remove", filePaths: sorted.slice(1).map((mod) => mod.filePath) };
+}
+
 function compare(a: number[], b: number[]): number {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) - (b[i] ?? 0);
@@ -125,13 +165,14 @@ function compare(a: number[], b: number[]): number {
   return 0;
 }
 
-export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "loader" | "mcVersion">, updates: SavedUpdateCheck | null, archiveIssues: PackArchiveIssue[] = []): PackHealthResult {
+export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "loader" | "mcVersion">, updates: SavedUpdateCheck | null, archiveIssues: PackArchiveIssue[] = [], crash: CrashEvidence | null = null): PackHealthResult {
   const active = truth.mods.filter((mod) => mod.enabled);
   const byPath = new Map(active.map((mod) => [mod.filePath, mod]));
   const findings: HealthFinding[] = [];
-  const add = (code: string, category: HealthCategory, severity: HealthSeverity, certainty: HealthCertainty, title: string, detail: string, evidence: string[], remediation: string, filePaths: string[]) => {
-    findings.push({ id: `${code}:${filePaths.join("|")}:${title}`, code, category, severity, certainty, title, detail, evidence, remediation, filePaths });
+  const add = (code: string, category: HealthCategory, severity: HealthSeverity, certainty: HealthCertainty, title: string, detail: string, evidence: string[], remediation: string, filePaths: string[], fix?: HealthFix) => {
+    findings.push({ id: `${code}:${filePaths.join("|")}:${title}`, code, category, severity, certainty, title, detail, evidence, remediation, filePaths, ...(fix ? { fix } : {}) });
   };
+  const dependentId = (mod: ObservedMod) => mod.observed?.modId ?? mod.fileName;
   const name = (mod: ObservedMod) => mod.observed?.name || mod.fileName;
   const source = (mod: ObservedMod) => `${mod.fileName} / ${mod.manifestPath ?? "no supported manifest"}`;
   const relationships = truth.relationships.filter((edge) => byPath.has(edge.sourceFilePath));
@@ -161,14 +202,15 @@ export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "lo
     if (!mod.observed) continue;
     if (instance.loader !== "unknown" && mod.observed.loader !== "unknown" && mod.observed.loader !== instance.loader) {
       const fabricOnQuilt = instance.loader === "quilt" && mod.observed.loader === "fabric";
-      add("loaderMismatch", "Compatibility", fabricOnQuilt ? "warning" : "error", fabricOnQuilt ? "possible" : "knownIncompatibility", `${name(mod)} targets ${mod.observed.loader}`, `This instance is configured for ${instance.loader}.`, [source(mod), `Instance loader: ${instance.loader}`], fabricOnQuilt ? "Check whether this Fabric mod supports Quilt." : "Install a build for this instance's loader or change the instance loader.", [mod.filePath]);
+      add("loaderMismatch", "Compatibility", fabricOnQuilt ? "warning" : "error", fabricOnQuilt ? "possible" : "knownIncompatibility", `${name(mod)} targets ${mod.observed.loader}`, `This instance is configured for ${instance.loader}.`, [source(mod), `Instance loader: ${instance.loader}`], fabricOnQuilt ? "Check whether this Fabric mod supports Quilt." : "Install a build for this instance's loader or change the instance loader.", [mod.filePath], fabricOnQuilt ? undefined : { kind: "replace", filePath: mod.filePath });
     }
     for (const constraint of mod.minecraftConstraints) {
       if (!instance.mcVersion) {
         add("unknownMinecraftVersion", "Compatibility", "info", "unknown", `Cannot check Minecraft version for ${name(mod)}`, "The instance has no Minecraft version set.", [source(mod), `Declared range: ${constraint}`], "Set the instance Minecraft version, then rescan.", [mod.filePath]);
       } else {
         const result = satisfiesVersion(instance.mcVersion, constraint);
-        if (result === false) add("minecraftMismatch", "Compatibility", "error", "knownIncompatibility", `${name(mod)} targets another Minecraft version`, `${instance.mcVersion} is outside ${constraint}.`, [source(mod), `Instance version: ${instance.mcVersion}`, `Declared range: ${constraint}`], "Use a compatible mod build or instance version.", [mod.filePath]);
+        if (result === false && rangeEndsAt(constraint, instance.mcVersion)) add("minecraftRangeEdge", "Compatibility", "warning", "possible", `${name(mod)} may be outside its Minecraft range`, `Its range ${constraint} stops just before ${instance.mcVersion}. Authors often mean to include that version, so the mod may work fine.`, [source(mod), `Instance version: ${instance.mcVersion}`, `Declared range: ${constraint}`], "If the game runs with this mod, ignore this. If it fails to load, look for a newer build.", [mod.filePath]);
+        else if (result === false) add("minecraftMismatch", "Compatibility", "error", "knownIncompatibility", `${name(mod)} targets another Minecraft version`, `${instance.mcVersion} is outside ${constraint}.`, [source(mod), `Instance version: ${instance.mcVersion}`, `Declared range: ${constraint}`], "Use a compatible mod build or instance version.", [mod.filePath], { kind: "replace", filePath: mod.filePath });
         if (result === null) add("unknownMinecraftRange", "Compatibility", "info", "unknown", `Cannot evaluate ${name(mod)} Minecraft range`, "The declared version syntax is unsupported or the instance version is not numeric.", [source(mod), `Instance version: ${instance.mcVersion}`, `Declared range: ${constraint}`], "Review the declared range manually.", [mod.filePath]);
       }
     }
@@ -183,12 +225,12 @@ export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "lo
     }
   }
   for (const [id, mods] of ids) if (mods.length > 1) {
-    add("duplicateId", "Compatibility", "error", "confirmed", `Duplicate mod ID: ${id}`, "Multiple enabled JARs declare the same ID.", mods.map(source), "Keep one compatible version of the mod.", mods.map((mod) => mod.filePath));
+    add("duplicateId", "Compatibility", "error", "confirmed", `Duplicate mod ID: ${id}`, "Multiple enabled JARs declare the same ID.", mods.map(source), "Keep one compatible version of the mod.", mods.map((mod) => mod.filePath), olderCopies(id, mods));
   }
   const hashes = new Map<string, ObservedMod[]>();
   for (const mod of active) if (mod.hashSha256) hashes.set(mod.hashSha256, [...(hashes.get(mod.hashSha256) ?? []), mod]);
   for (const [hash, mods] of hashes) if (mods.length > 1) {
-    add("duplicateArchive", "Integrity", "warning", "possible", "Identical JAR files installed", "These files have the same SHA-256 hash; they may be duplicate libraries.", [`SHA-256: ${hash}`, ...mods.map((mod) => mod.fileName)], "Review these files and remove an unnecessary copy.", mods.map((mod) => mod.filePath));
+    add("duplicateArchive", "Integrity", "warning", "possible", "Identical JAR files installed", "These files have the same SHA-256 hash; they may be duplicate libraries.", [`SHA-256: ${hash}`, ...mods.map((mod) => mod.fileName)], "Review these files and remove an unnecessary copy.", mods.map((mod) => mod.filePath), { kind: "remove", filePaths: mods.slice(1).map((mod) => mod.filePath) });
   }
 
   for (const edge of relationships) {
@@ -199,13 +241,15 @@ export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "lo
     if (edge.kind === "required" && edge.resolution !== "external" && edge.resolution !== "embedded" && !target) {
       const ambiguous = edge.resolution === "ambiguous";
       const uncertain = ambiguous || sideScoped;
-      add(ambiguous ? "ambiguousDependency" : sideScoped ? "sideScopedDependency" : "missingDependency", "Dependencies", uncertain ? "warning" : "error", uncertain ? "possible" : "confirmed", `${name(mod)} requires ${edge.targetModId}`, ambiguous ? "Multiple installed files provide this ID; the dependency cannot be resolved uniquely." : sideScoped ? `This dependency applies to the ${edge.side} side; the instance side is unknown.` : edge.targetFilePath ? "The matching JAR is disabled." : "No enabled JAR provides this ID.", evidence, "Inspect the dependency and install or enable one compatible copy.", [mod.filePath, ...(edge.targetFilePath ? [edge.targetFilePath] : [])]);
+      add(ambiguous ? "ambiguousDependency" : sideScoped ? "sideScopedDependency" : "missingDependency", "Dependencies", uncertain ? "warning" : "error", uncertain ? "possible" : "confirmed", `${name(mod)} requires ${edge.targetModId}`, ambiguous ? "Multiple installed files provide this ID; the dependency cannot be resolved uniquely." : sideScoped ? `This dependency applies to the ${edge.side} side; the instance side is unknown.` : edge.targetFilePath ? "The matching JAR is disabled." : "No enabled JAR provides this ID.", evidence, "Inspect the dependency and install or enable one compatible copy.", [mod.filePath, ...(edge.targetFilePath ? [edge.targetFilePath] : [])],
+        uncertain ? undefined : edge.targetFilePath ? { kind: "enable", filePath: edge.targetFilePath } : edge.resolution === "missing" ? { kind: "requirement", key: requirementKey(dependentId(mod), edge.targetModId), dependentPath: mod.filePath, targetModId: edge.targetModId, range: edge.versionRange } : undefined);
     }
     if (target && edge.versionRange && edge.kind === "required") {
       const primaryIdMatches = target.observed?.modId?.toLowerCase() === edge.targetModId.toLowerCase();
       const actual = target.observed?.version;
       const result = actual && primaryIdMatches ? satisfiesVersion(actual, edge.versionRange) : null;
-      if (result === false) add(sideScoped ? "possibleDependencyVersion" : "dependencyVersion", "Dependencies", sideScoped ? "warning" : "error", sideScoped ? "possible" : "knownIncompatibility", `${name(mod)} needs another ${edge.targetModId} version`, `Installed version ${actual} is outside ${edge.versionRange}.`, [...evidence, `${target.fileName} declares version ${actual}`], "Install a dependency version within the declared range.", [mod.filePath, target.filePath]);
+      if (result === false) add(sideScoped ? "possibleDependencyVersion" : "dependencyVersion", "Dependencies", sideScoped ? "warning" : "error", sideScoped ? "possible" : "knownIncompatibility", `${name(mod)} needs another ${edge.targetModId} version`, `Installed version ${actual} is outside ${edge.versionRange}.`, [...evidence, `${target.fileName} declares version ${actual}`], "Install a dependency version within the declared range.", [mod.filePath, target.filePath],
+        sideScoped ? undefined : { kind: "requirement", key: requirementKey(dependentId(mod), edge.targetModId), dependentPath: mod.filePath, targetModId: edge.targetModId, range: edge.versionRange });
       if (result === null) add("unknownDependencyVersion", "Dependencies", "info", "unknown", `Cannot check ${edge.targetModId} version`, "The dependency version or declared range cannot be compared reliably.", [...evidence, `${target.fileName} version: ${actual ?? "unknown"}`], "Review the dependency versions manually.", [mod.filePath, target.filePath]);
     }
     if (target && (edge.kind === "incompatible" || edge.kind === "conflicting")) {
@@ -221,7 +265,22 @@ export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "lo
     const mod = byPath.get(row.filePath);
     if (!mod || row.status !== "updateAvailable" || row.matchConfidence !== "exact" || !row.confirmed || !row.latestVersion) continue;
     if (!row.currentVersion || mod.observed?.version !== row.currentVersion) continue;
-    add("compatibleUpdate", "Updates", "info", "possible", `Update available for ${name(mod)}`, `Provider reported ${row.latestVersion} as compatible when last checked. Availability may have changed.`, [`${row.source}: ${row.projectUrl ?? row.projectId ?? "matched project"}`, `Checked: ${updates!.checkedAt}`, `Installed: ${row.currentVersion ?? "unknown"}`], "Open Updates to review and confirm before applying.", [mod.filePath]);
+    add("compatibleUpdate", "Updates", "info", "possible", `Update available for ${name(mod)}`, `Provider reported ${row.latestVersion} as compatible when last checked. Availability may have changed.`, [`${row.source}: ${row.projectUrl ?? row.projectId ?? "matched project"}`, `Checked: ${updates!.checkedAt}`, `Installed: ${row.currentVersion ?? "unknown"}`], "Open Updates to review and confirm before applying.", [mod.filePath], { kind: "openUpdates" });
+  }
+  if (crash) {
+    const { analysis } = crash;
+    const exception = analysis.exceptionType?.split(".").pop() ?? "unknown error";
+    const leads = analysis.candidates;
+    const evidence = [`Report: ${crash.reportPath}`, `Crashed: ${crash.crashedAt}`, ...(analysis.exceptionMessage ? [analysis.exceptionMessage] : []), ...leads.map((lead) => `${lead.name}: ${lead.evidence.join("; ")}`)];
+    const paths = leads.map((lead) => lead.filePath);
+    if (crash.changedSince) {
+      add("crashBeforeChange", "Crashes", "info", "possible", `Last crash (${exception}) happened before your latest change`, "The pack has changed since the game last crashed, so the crash may already be fixed.", evidence, "Launch the game to confirm. A new crash will show up here on the next check.", paths, { kind: "openLogs" });
+    } else {
+      const names = leads.map((lead) => lead.name).join(", ");
+      add("crash", "Crashes", "error", "possible", `Game crashed: ${exception}`, leads.length ? `Likely cause: ${names}.` : "No single mod stood out in the crash report.", evidence,
+        leads.length === 1 ? `Disable ${leads[0].name} and launch again. Open Logs for the full analysis.` : leads.length ? "Disable the likely causes one at a time and launch again. Open Logs for the full analysis." : "Open Logs for the full analysis.",
+        paths, leads.length === 1 ? { kind: "disable", filePath: leads[0].filePath } : { kind: "openLogs" });
+    }
   }
   findings.sort((a, b) => a.category.localeCompare(b.category) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
   return { instanceId: truth.instanceId, checkedMods: active.length, findings };

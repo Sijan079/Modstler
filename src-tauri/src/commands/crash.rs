@@ -5,9 +5,35 @@ use tauri::command;
 use crate::models::crash::CrashAnalysis;
 use crate::models::mod_metadata::LoaderKind;
 use crate::services::change_plan::list_change_history;
-use crate::services::crash::{analyze, fingerprint, read_report, snapshot_current};
+use crate::services::crash::{
+    analyze, fingerprint, latest_crash_report, read_report, snapshot_current,
+};
 use crate::services::pack_truth::scan_pack_truth;
 use crate::state::with_state;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashReportFile {
+    pub path: String,
+    pub modified_at: String,
+}
+
+/// The newest crash report in the instance's `crash-reports` folder, if any.
+#[command]
+pub async fn find_latest_crash_report(instance_id: String) -> Result<Option<CrashReportFile>, String> {
+    let instance = with_state(|state| {
+        state
+            .db
+            .get_instance(&instance_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Instance not found".to_string())
+    })?;
+    let found = latest_crash_report(Path::new(&instance.game_dir)).map_err(|error| error.to_string())?;
+    Ok(found.map(|(path, modified)| CrashReportFile {
+        path: path.to_string_lossy().into_owned(),
+        modified_at: chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339(),
+    }))
+}
 
 #[command]
 pub async fn analyze_crash_report(

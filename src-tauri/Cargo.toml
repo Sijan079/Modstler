@@ -1,6 +1,6 @@
 [package]
 name = "modpack-manager"
-version = "1.4.0"
+version = "1.5.0"
 description = "Minecraft modpack manager"
 authors = ["you"]
 edition = "2021"
@@ -28,3 +28,4 @@ dirs = "6"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+keyring = "4.2.0"

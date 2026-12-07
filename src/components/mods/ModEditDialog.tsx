@@ -45,6 +45,8 @@ interface ModEditDialogProps {
   onOpenChange: (open: boolean) => void;
   onSave: (input: UpdateModMetadataInput) => void;
   saving?: boolean;
+  /** Editing a saved suggestion: no installed file, version, side or relationships to show. */
+  suggestion?: boolean;
 }
 
 export function ModEditDialog({
@@ -55,6 +57,7 @@ export function ModEditDialog({
   onOpenChange,
   onSave,
   saving,
+  suggestion = false,
 }: ModEditDialogProps) {
   const [name, setName] = useState("");
   const [version, setVersion] = useState("");
@@ -73,7 +76,7 @@ export function ModEditDialog({
       ]);
       return { declared, manual };
     },
-    enabled: open && !!mod,
+    enabled: open && !!mod && !suggestion,
     staleTime: Infinity,
   });
 
@@ -81,7 +84,7 @@ export function ModEditDialog({
     if (!mod) return;
     const meta = mod.metadata;
     setName(meta?.name ?? mod.fileName.replace(/\.jar$/i, ""));
-    setVersion(meta?.version ?? "");
+    setVersion(meta?.version === "?" ? "" : meta?.version ?? "");
     setAuthors(meta?.authors?.join(", ") ?? "");
     setWebsiteUrl(mod.sourceUrl ?? meta?.modrinthUrl ?? "");
     setLoader((meta?.loader as ModLoaderKind) ?? "unknown");
@@ -110,7 +113,8 @@ export function ModEditDialog({
         .split(",")
         .map((author) => author.trim())
         .filter(Boolean),
-      modrinthUrl: url.includes("modrinth.com") ? url : null,
+      // The Website field may hold the jar's own homepage; that must not erase a known Modrinth link.
+      modrinthUrl: url.includes("modrinth.com") ? url : mod.metadata?.modrinthUrl ?? null,
       sourceUrl: url || null,
       loader,
       side,
@@ -137,15 +141,15 @@ export function ModEditDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="modly-modal-scrollbar max-h-[90vh] w-[calc(100vw-2rem)] max-w-lg min-w-0 overflow-x-hidden overflow-y-auto">
+      <DialogContent className="modly-modal-scrollbar max-h-[90vh] w-[calc(100vw-2rem)] max-w-lg min-w-0 overflow-x-hidden overflow-y-auto" {...(suggestion && { "aria-describedby": undefined })}>
         <DialogHeader className="min-w-0">
-          <DialogTitle>Edit Mod Info</DialogTitle>
-          <DialogDescription className="truncate">
+          <DialogTitle>{suggestion ? "Edit suggestion" : "Edit Mod Info"}</DialogTitle>
+          {!suggestion && <DialogDescription className="truncate">
             {mod.fileName}
             {mod.metadata?.customized && (
               <span className="ml-2 text-amber-400">- customized</span>
             )}
-          </DialogDescription>
+          </DialogDescription>}
         </DialogHeader>
 
         <div className="grid min-w-0 gap-4 py-2">
@@ -158,8 +162,8 @@ export function ModEditDialog({
               placeholder="e.g. Sodium"
             />
           </div>
-          <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="min-w-0 space-y-2">
+          <div className={`grid min-w-0 grid-cols-1 gap-4 ${suggestion ? "" : "sm:grid-cols-2"}`}>
+            {!suggestion && <div className="min-w-0 space-y-2">
               <Label htmlFor="mod-version">Version</Label>
               <Input
                 id="mod-version"
@@ -167,7 +171,7 @@ export function ModEditDialog({
                 onChange={(e) => setVersion(e.target.value)}
                 placeholder="e.g. 0.5.11"
               />
-            </div>
+            </div>}
             <div className="min-w-0 space-y-2">
               <Label htmlFor="mod-loader">Loader</Label>
               <ThemedSelect
@@ -178,7 +182,7 @@ export function ModEditDialog({
                 options={LOADERS.map((value) => ({ value, label: formatLoader(value) }))}
               />
             </div>
-            <div className="min-w-0 space-y-2">
+            {!suggestion && <div className="min-w-0 space-y-2">
               <Label htmlFor="mod-side">Side</Label>
               <ThemedSelect
                 id="mod-side"
@@ -192,7 +196,7 @@ export function ModEditDialog({
                   label: value === "client" ? "Client" : value === "server" ? "Server" : "Both",
                 }))}
               />
-            </div>
+            </div>}
           </div>
           <div className="min-w-0 space-y-2">
             <Label htmlFor="mod-authors">Authors (comma-separated)</Label>
@@ -225,7 +229,7 @@ export function ModEditDialog({
             <Label>Categories</Label>
             {categories.length === 0 ? (
               <p className="text-xs text-[var(--color-muted-foreground)]">
-                Create categories in the panel above the mod list first.
+                No categories.
               </p>
             ) : (
               <div className="flex flex-wrap gap-2">

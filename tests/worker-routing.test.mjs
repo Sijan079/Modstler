@@ -14,7 +14,7 @@ function loadJob(file, modules) {
   const source = readFileSync(new URL(`../src/store/${file}`, import.meta.url), "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
-  runInNewContext(code, { exports, require: (id) => modules[id] });
+  runInNewContext(code, { exports, require: (id) => ({ "@tauri-apps/api/event": { listen: async () => () => {} }, ...modules })[id], crypto });
   return exports;
 }
 

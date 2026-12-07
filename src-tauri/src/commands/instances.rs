@@ -108,6 +108,17 @@ fn emit_file_progress(app: &AppHandle, job_id: &str, processed: u64, total: u64,
     }));
 }
 
+/// Emits file progress at most every 100 ms, plus the first and last update.
+fn throttled_file_progress(app: AppHandle, job_id: String) -> impl FnMut(u64, u64, &str) + Send + 'static {
+    let mut last_emit = std::time::Instant::now();
+    move |processed, total, file| {
+        if processed == 0 || processed == total || last_emit.elapsed() >= std::time::Duration::from_millis(100) {
+            emit_file_progress(&app, &job_id, processed, total, file);
+            last_emit = std::time::Instant::now();
+        }
+    }
+}
+
 fn remove_instance_directory(
     root: &std::path::Path,
     mut progress: impl FnMut(u64, u64, &str),
@@ -227,7 +238,14 @@ pub async fn duplicate_instance(
 }
 
 #[command]
-pub async fn export_instance_zip(input: ExportInstanceZipInput) -> Result<(), String> {
+pub async fn export_instance_zip(input: ExportInstanceZipInput, job_id: String, app: AppHandle) -> Result<(), String> {
+    write_instance_export(input, throttled_file_progress(app, job_id)).await
+}
+
+async fn write_instance_export(
+    input: ExportInstanceZipInput,
+    mut report: impl FnMut(u64, u64, &str) + Send + 'static,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || with_state(|state| {
         let instance = state
             .db
@@ -301,6 +319,7 @@ pub async fn export_instance_zip(input: ExportInstanceZipInput) -> Result<(), St
             &filtered_mod_paths,
             &export_options,
             &manifest,
+            &mut report,
         )
         .map_err(|e| e.to_string())?;
         state
@@ -317,7 +336,7 @@ pub async fn export_instance_zip(input: ExportInstanceZipInput) -> Result<(), St
 }
 
 #[command]
-pub async fn export_mods_zip(input: ExportModsZipInput) -> Result<(), String> {
+pub async fn export_mods_zip(input: ExportModsZipInput, job_id: String, app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || with_state(|state| {
         let instance = state
             .db
@@ -344,6 +363,7 @@ pub async fn export_mods_zip(input: ExportModsZipInput) -> Result<(), String> {
             std::path::Path::new(&input.output_path),
             &std::path::Path::new(&instance.game_dir).join("mods"),
             &filtered_mod_paths,
+            &mut throttled_file_progress(app, job_id),
         )
         .map_err(|e| e.to_string())?;
         state
@@ -421,7 +441,7 @@ pub async fn import_instance_zip(
 
 #[command]
 pub async fn backup_instance(instance_id: String, output_path: String) -> Result<(), String> {
-    export_instance_zip(ExportInstanceZipInput {
+    write_instance_export(ExportInstanceZipInput {
         instance_id,
         output_path,
         include_mods: true,
@@ -433,6 +453,6 @@ pub async fn backup_instance(instance_id: String, output_path: String) -> Result
         mod_audience: crate::models::instance::ExportModAudience::Any,
         mod_category_id: None,
         mod_state: crate::models::instance::ExportModState::Enabled,
-    })
+    }, |_, _, _| {})
     .await
 }

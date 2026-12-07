@@ -5,15 +5,15 @@ import { Progress } from "@/components/ui/progress";
 import { useModScanJob } from "@/store/mod-scan-job";
 
 export function ModScanToast() {
-  const { status, visible, phase, processed, total, currentMod, error, cancelRequested, minimized, dismiss, toggleMinimized, cancel } = useModScanJob();
+  const { status, visible, phase, processed, total, currentMod, categorized, categorizeError, error, cancelRequested, minimized, dismiss, toggleMinimized, cancel } = useModScanJob();
 
   const { closing, close } = useToastExit(status, visible, dismiss);
 
 
   if (!visible) return null;
   const running = status === "running";
-  const stage = phase === "links" ? "Finding mod links" : phase === "snapshot" ? "Saving review snapshot" : currentMod ? `Scanning ${currentMod}` : "Preparing scan";
-  const percent = phase === "snapshot" ? 94 : phase === "links" ? 84 : total ? processed / total * 80 : 0;
+  const stage = phase === "categorizing" ? currentMod ? `Categorizing ${currentMod}` : "Categorizing" : phase === "links" ? "Finding mod links" : phase === "snapshot" ? "Saving review snapshot" : currentMod ? `Scanning ${currentMod}` : "Preparing scan";
+  const percent = phase === "categorizing" ? 90 + (total ? processed / total * 10 : 0) : phase === "snapshot" ? 88 : phase === "links" ? 84 : total ? processed / total * 80 : 0;
 
   if (minimized && running) {
     return (
@@ -29,7 +29,9 @@ export function ModScanToast() {
         {running ? <ScanSearch aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-primary)]" /> : status === "success" ? <CheckCircle2 aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-accent)]" /> : status === "cancelled" ? <CircleSlash2 aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-muted-foreground)]" /> : <AlertTriangle aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-destructive)]" />}
         <div className="min-w-0 flex-1">
           <p className="font-semibold">{running ? cancelRequested ? "Canceling scan" : "Scanning mods" : status === "success" ? "Mods scanned" : status === "cancelled" ? "Scan canceled" : "Scan stopped"}</p>
-          {total > 0 && <p className="text-sm text-[var(--color-muted-foreground)]">{processed} of {total} mods scanned</p>}
+          {total > 0 && <p className="text-sm text-[var(--color-muted-foreground)]">{processed} of {total} mods {phase === "categorizing" ? "categorized" : "scanned"}</p>}
+          {status === "success" && categorized > 0 && <p className="text-sm text-[var(--color-muted-foreground)]">{categorized} mods categorized</p>}
+          {status === "success" && categorizeError && <p className="mt-1 break-words text-sm text-[var(--color-muted-foreground)]">{categorizeError}</p>}
           {running && <p className="mt-1 truncate text-sm">{stage}</p>}
           {status === "error" && <p className="mt-1 break-words text-sm text-[var(--color-destructive)]">{error}</p>}
         </div>

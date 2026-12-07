@@ -2,11 +2,14 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerE
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, FileDown, Filter, ListX, Menu, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, FileDown, Filter, ImageOff, ListX, Menu, Plus, RefreshCw, SearchX, Trash2 } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
+
 import { PageSearchBar } from "@/components/layout/PageSearchBar";
 import { PageShell } from "@/components/layout/PageShell";
 import { PageToolbar } from "@/components/layout/PageToolbar";
 import { PackEditDialog } from "@/components/mods/PackEditDialog";
+import { packLabel } from "@/lib/pack-label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ThemedSelect } from "@/components/ui/themed-select";
@@ -36,8 +39,8 @@ type DisplayRow =
 
 const pageSize = 25;
 type PackSort = "nameAsc" | "nameDesc" | "installedNewest" | "installedOldest";
-const minimumColumnWidths = [48, 160, 100, 70, 120];
-const columnWidthsKey = "modly:table-widths:packs:v2";
+const minimumColumnWidths = [48, 200, 70, 120];
+const columnWidthsKey = "modly:table-widths:packs:v3";
 
 function rowFile(row: DisplayRow) {
   return row.kind === "pack" ? { path: row.item.filePath, name: row.item.fileName, enabled: row.item.enabled } : { path: row.file.path, name: row.file.name, enabled: true };
@@ -198,9 +201,9 @@ export function ResourcePacksPage() {
         : "data";
   const emptyMessage = selectedInstance
     ? search.trim()
-      ? `No ${packLabel} packs match your search.`
-      : `No ${packLabel} packs found for this instance.`
-    : `Select an instance to view its ${packLabel} packs.`;
+      ? "No matches."
+      : `No ${packLabel} packs.`
+    : "No instance selected.";
   const handleRefresh = () => {
     if (!selectedInstance) return;
     setToolsOpen(false);
@@ -322,7 +325,7 @@ export function ResourcePacksPage() {
             <Button variant="ghost" className={toolsOpen ? "bg-transparent text-[var(--color-primary)] hover:bg-transparent" : "bg-transparent hover:bg-transparent"} onClick={() => setToolsOpen((value) => !value)} disabled={!selectedInstance} aria-expanded={toolsOpen} aria-haspopup="menu" aria-label="Open pack tools">
               <Menu aria-hidden="true" className="h-4 w-4" /> Tools
             </Button>
-            <div role="menu" aria-hidden={!toolsOpen} inert={!toolsOpen} data-state={toolsOpen ? "open" : "closed"} className="modly-tools-menu absolute right-0 top-11 z-40 w-56 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)]">
+            <div role="menu" aria-hidden={!toolsOpen} inert={!toolsOpen} data-state={toolsOpen ? "open" : "closed"} className="modly-tools-menu absolute right-0 top-11 z-40 w-56 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 shadow-xl shadow-black/35">
               <PackToolItem icon={Plus} label={adding ? "Adding..." : "Add Packs"} disabled={adding || packWorkerRunning} onClick={() => void handleAddPacks()} />
               <PackToolItem icon={RefreshCw} label={scanning ? "Scanning..." : "Scan Packs"} disabled={adding || packWorkerRunning} onClick={handleRefresh} spinning={scanning} />
               <PackToolItem icon={FileDown} label="Export ZIP" disabled={exportRunning} onClick={() => void handleExport()} />
@@ -462,7 +465,7 @@ function PackSortFilter({ value, onChange }: { value: PackSort; onChange: (value
   ];
   return <DropdownMenu.Root modal={false} onOpenChange={(open) => { setMenuOpen(open); if (!open) setExpanded(false); }}>
     <DropdownMenu.Trigger asChild><Button variant={menuOpen || value !== "nameAsc" ? "default" : "ghost"} size="icon" aria-label="Filter packs"><Filter aria-hidden="true" className="h-4 w-4" /></Button></DropdownMenu.Trigger>
-    <DropdownMenu.Portal><DropdownMenu.Content align="end" sideOffset={6} className="modly-dropdown-motion z-50 w-[min(18rem,calc(100vw-2rem))] rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)] outline-none">
+    <DropdownMenu.Portal><DropdownMenu.Content align="end" sideOffset={6} className="modly-dropdown-motion z-50 w-[min(18rem,calc(100vw-2rem))] rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-2 shadow-xl shadow-black/35 outline-none">
       <DropdownMenu.Item aria-expanded={expanded} onSelect={(event) => { event.preventDefault(); setExpanded((open) => !open); }} className="group flex min-h-10 cursor-pointer items-center gap-2 rounded px-2 text-sm outline-none data-[highlighted]:text-[var(--color-primary)]"><span className="font-medium">Sort</span><span className="ml-auto text-xs text-[var(--color-muted-foreground)]">{options.find((option) => option.value === value)?.label}</span><ChevronDown aria-hidden="true" className={`h-4 w-4 transition-transform ${expanded ? "rotate-180" : ""}`} /></DropdownMenu.Item>
       <div className={`grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none ${expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`} aria-hidden={!expanded} inert={!expanded}><div className="min-h-0 overflow-hidden"><DropdownMenu.RadioGroup value={value} onValueChange={(next) => onChange(next as PackSort)} className="pl-2">{options.map((option) => <DropdownMenu.RadioItem key={option.value} value={option.value} onSelect={(event) => event.preventDefault()} className="relative flex min-h-9 cursor-pointer items-center rounded px-2 pr-7 text-sm outline-none data-[highlighted]:text-[var(--color-primary)] data-[state=checked]:text-[var(--color-primary)]">{option.label}<DropdownMenu.ItemIndicator className="absolute right-2"><Check aria-hidden="true" className="h-4 w-4" /></DropdownMenu.ItemIndicator></DropdownMenu.RadioItem>)}</DropdownMenu.RadioGroup></div></div>
     </DropdownMenu.Content></DropdownMenu.Portal>
@@ -476,8 +479,8 @@ function PackTypeSwitcher({ value, onChange }: { value: PackType; onChange: (val
     { value: "datapack", label: "Datapacks" },
   ];
   const selectedIndex = options.findIndex((option) => option.value === value);
-  return <div role="group" aria-label="Pack type" className="relative grid w-[min(24rem,calc(100vw-3rem))] grid-cols-3 overflow-hidden rounded-md border border-[var(--color-border)] bg-[var(--color-card)] text-sm font-medium">
-    <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-[var(--color-primary)] transition-transform duration-200 ease-out motion-reduce:transition-none" style={{ transform: `translateX(${selectedIndex * 100}%)` }} />
+  return <div role="group" aria-label="Pack type" className="relative grid w-[min(24rem,calc(100vw-3rem))] grid-cols-3 overflow-hidden rounded-sm border border-[var(--color-border)] bg-[var(--color-card)] text-sm font-medium">
+    <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-[var(--color-primary-button)] transition-transform duration-200 ease-out motion-reduce:transition-none" style={{ transform: `translateX(${selectedIndex * 100}%)` }} />
     {options.map((option) => <button key={option.value} type="button" aria-pressed={value === option.value} onClick={() => onChange(option.value)} className={`relative z-10 min-h-11 px-2 text-center leading-tight transition-colors duration-200 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-ring)] ${value === option.value ? "text-white" : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"}`}>{option.label}</button>)}
   </div>;
 }
@@ -644,12 +647,12 @@ function PackTable({
   </div>;
 
   if (loading) {
-    return <TableSkeleton columns={5} />;
+    return <TableSkeleton columns={4} />;
   }
 
   if (rows.length === 0) {
     return (
-      <><div className="flex h-48 flex-col items-center justify-center gap-2 text-[var(--color-muted-foreground)]"><p>{emptyMessage}</p></div>{footer}</>
+      <><EmptyState icon={emptyMessage === "No matches." ? SearchX : ImageOff} title={emptyMessage} />{footer}</>
     );
   }
 
@@ -676,13 +679,13 @@ function PackTable({
     <>
       <div className="overflow-x-auto">
       <table ref={tableRef} className="w-full min-w-[600px] table-fixed text-sm">
-        {columnWidths && <colgroup>{columnWidths.map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup>}
+        {columnWidths && <colgroup>{columnWidths.map((width, index) => <col key={index} style={{ width: index === 0 ? "3rem" : `${width}%` }} />)}</colgroup>}
         <thead>
           <tr className="border-b border-[var(--color-border)] bg-[var(--color-muted)]">
             <th className={`${columnWidths ? "" : "w-12"} px-1 py-1 text-left font-medium`}><SelectionCheckbox state={selectionState} aria-label="Select all packs on this page" onClick={() => onSelectAll(selectionState !== "checked")} /></th>
-            {(["Name", "Author", "Link", "Actions"] as const).map((label, index) => <th key={label} scope="col" className={`relative px-4 py-3 text-left font-medium ${columnWidths ? "" : index === 0 ? "w-[40%]" : index === 1 ? "w-[20%]" : index === 2 ? "w-[12%]" : "w-[20%]"}`}>
+            {(["Name", "Link", "Actions"] as const).map((label, index) => <th key={label} scope="col" className={`relative px-4 py-3 text-left font-medium ${columnWidths ? "" : index === 0 ? "" : index === 1 ? "w-24" : "w-36"}`}>
               {label === "Actions" ? <span className="sr-only">Actions</span> : label}
-              {index < 3 && <button type="button" className="group/resize absolute inset-y-0 -right-2 z-10 w-5 cursor-col-resize touch-none focus-visible:outline-none" aria-label={`Resize ${label} column`} aria-keyshortcuts="ArrowLeft ArrowRight" onPointerDown={(event) => startResize(index + 1, event)} onPointerMove={moveResize} onPointerUp={stopResize} onPointerCancel={stopResize} onKeyDown={(event) => resizeWithKeyboard(index + 1, event)}><span aria-hidden="true" className="absolute inset-y-0 right-2 w-px bg-[var(--color-muted-foreground)]/60 group-hover/resize:bg-[var(--color-primary)] group-focus-visible/resize:bg-[var(--color-primary)]" /></button>}
+              {index < 2 && <button type="button" className="group/resize absolute inset-y-0 -right-2 z-10 w-5 cursor-col-resize touch-none focus-visible:outline-none" aria-label={`Resize ${label} column`} aria-keyshortcuts="ArrowLeft ArrowRight" onPointerDown={(event) => startResize(index + 1, event)} onPointerMove={moveResize} onPointerUp={stopResize} onPointerCancel={stopResize} onKeyDown={(event) => resizeWithKeyboard(index + 1, event)}><span aria-hidden="true" className="absolute inset-y-0 right-2 w-px bg-[var(--color-muted-foreground)]/60 group-hover/resize:bg-[var(--color-primary)] group-focus-visible/resize:bg-[var(--color-primary)]" /></button>}
             </th>)}
           </tr>
         </thead>
@@ -699,15 +702,16 @@ function PackTable({
                   <td className="px-1 py-1" onClick={(event) => event.stopPropagation()}><SelectionCheckbox state={selectedRowIds.includes(rowKey(row)) ? "checked" : "empty"} aria-label={`Select ${item.metadata?.displayName || item.fileName}`} onClick={() => onSelectionChange(rowKey(row), !selectedRowIds.includes(rowKey(row)))} /></td>
                   <td className="overflow-hidden px-4 py-3 font-medium">
                     <button type="button" className="flex w-full min-w-0 flex-col gap-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" onClick={(event) => { event.stopPropagation(); onEditItem(item); }} aria-label={`Edit ${item.metadata?.displayName || item.fileName}`}>
-                      <span className="block w-full truncate">{item.metadata?.displayName || item.fileName}</span>
-                      {!item.enabled && <span className="sr-only">Disabled</span>}
-                      <span className="block w-full truncate text-xs text-[var(--color-muted-foreground)]">
-                        {item.fileName}{!item.enabled && " · Disabled"}
-                      </span>
+                      <span className="block w-full truncate">{packLabel(item.metadata?.displayName || item.fileName)}</span>
+                      {(() => {
+                        const details = [
+                          item.metadata?.author && `by ${item.metadata.author}`,
+                          item.metadata?.displayName && item.metadata.displayName !== item.fileName && item.fileName,
+                          !item.enabled && "Disabled",
+                        ].filter(Boolean).join(" · ");
+                        return details && <span className="block w-full truncate text-xs text-[var(--color-muted-foreground)]">{details}</span>;
+                      })()}
                     </button>
-                  </td>
-                  <td className="overflow-hidden px-4 py-3 text-[var(--color-muted-foreground)]">
-                    <span className="block truncate">{item.metadata?.author || "-"}</span>
                   </td>
                   <td className="px-4 py-3">
                     {item.metadata?.websiteUrl ? <Tooltip content="Open pack page"><PlatformLinkButton url={item.metadata.websiteUrl} nativeTitle={false} /></Tooltip> : <span className="text-[var(--color-muted-foreground)]">-</span>}
@@ -726,10 +730,7 @@ function PackTable({
               >
                 <td className="px-1 py-1" onClick={(event) => event.stopPropagation()}><SelectionCheckbox state={selectedRowIds.includes(rowKey(row)) ? "checked" : "empty"} aria-label={`Select ${file.name}`} onClick={() => onSelectionChange(rowKey(row), !selectedRowIds.includes(rowKey(row)))} /></td>
                 <td className="overflow-hidden px-4 py-3 font-medium">
-                  <button type="button" className="block w-full truncate rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" onClick={(event) => { event.stopPropagation(); handleEditFile(file); }} aria-label={`Edit ${file.name}`}>{file.name}</button>
-                </td>
-                <td className="px-4 py-3 text-[var(--color-muted-foreground)]">
-                  -
+                  <button type="button" className="block w-full truncate rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" onClick={(event) => { event.stopPropagation(); handleEditFile(file); }} aria-label={`Edit ${file.name}`}>{packLabel(file.name)}</button>
                 </td>
                 <td className="px-4 py-3 text-[var(--color-muted-foreground)]">
                   -

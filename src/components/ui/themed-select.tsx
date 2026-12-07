@@ -55,7 +55,7 @@ export function ThemedSelect({
           className={cn(
             appearance === "heading"
               ? "group flex min-h-11 max-w-full min-w-0 items-center gap-2 rounded-md bg-transparent p-0 text-left text-2xl font-bold tracking-tight text-[var(--color-foreground)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] disabled:cursor-not-allowed disabled:opacity-50"
-              : "group flex h-9 min-w-0 items-center justify-between gap-2 rounded-md border border-[var(--color-input)] bg-[var(--color-muted)] px-3 text-left text-sm text-[var(--color-foreground)] shadow-sm transition-colors hover:border-[color-mix(in_srgb,var(--color-primary)_50%,var(--color-input))] hover:bg-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] disabled:cursor-not-allowed disabled:opacity-50",
+              : "group flex h-10 min-w-0 items-center justify-between gap-2 rounded-md border border-[var(--color-input)] bg-[var(--color-muted)] px-3 text-left text-sm text-[var(--color-foreground)] shadow-sm transition-colors hover:border-[color-mix(in_srgb,var(--color-primary)_50%,var(--color-input))] hover:bg-[var(--color-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] disabled:cursor-not-allowed disabled:opacity-50",
             className,
           )}
         >
@@ -67,7 +67,7 @@ export function ThemedSelect({
         <DropdownMenu.Content
           align="start"
           sideOffset={6}
-          className={cn("modly-dropdown-motion z-50 max-h-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 outline-none", appearance === "heading" ? "min-w-[max(12rem,var(--radix-dropdown-menu-trigger-width))] ring-1 ring-white/25 shadow-[0_0_14px_rgba(255,255,255,0.18)]" : "min-w-[var(--radix-dropdown-menu-trigger-width)] shadow-xl shadow-black/35")}
+          className={cn("modly-dropdown-motion z-50 max-h-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 outline-none", appearance === "heading" ? "min-w-[max(12rem,var(--radix-dropdown-menu-trigger-width))] shadow-xl shadow-black/35" : "min-w-[var(--radix-dropdown-menu-trigger-width)] shadow-xl shadow-black/35")}
         >
           <DropdownMenu.RadioGroup value={value} onValueChange={onValueChange}>
             {options.map((option) => (

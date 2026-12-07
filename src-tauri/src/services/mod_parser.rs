@@ -94,7 +94,71 @@ pub fn parse_mod_jar_observed_for_loader(
             .sort_by(|left, right| (&left.kind, &left.mod_id).cmp(&(&right.kind, &right.mod_id)));
         return Ok(Some((finalize_metadata(metadata, path), manifest)));
     }
-    Ok(None)
+    Ok(wrapper_jar_metadata(&mut archive, loader).map(|(metadata, manifest)| (finalize_metadata(metadata, path), manifest)))
+}
+
+/// Some mods ship as a wrapper with no manifest of their own (e.g. Kotlin for Forge): the mod and
+/// its libraries are bundled under META-INF/jarjar. Use the first bundled jar that has a Forge or
+/// NeoForge manifest as the mod, and record any other bundled mods as provided IDs.
+fn wrapper_jar_metadata(
+    archive: &mut ZipArchive<std::fs::File>,
+    loader: LoaderKind,
+) -> Option<(ModMetadata, &'static str)> {
+    let nested_paths = archive
+        .file_names()
+        .filter(|name| name.starts_with("META-INF/jarjar/") && name.ends_with(".jar"))
+        .map(str::to_string)
+        .collect::<BTreeSet<_>>();
+    let manifests: [(&'static str, LoaderKind); 2] = match loader {
+        LoaderKind::Forge => [
+            ("META-INF/mods.toml", LoaderKind::Forge),
+            ("META-INF/neoforge.mods.toml", LoaderKind::NeoForge),
+        ],
+        _ => [
+            ("META-INF/neoforge.mods.toml", LoaderKind::NeoForge),
+            ("META-INF/mods.toml", LoaderKind::Forge),
+        ],
+    };
+    let mut found: Option<(ModMetadata, &'static str)> = None;
+    for nested_path in nested_paths {
+        let mut bytes = Vec::new();
+        let Ok(mut entry) = archive.by_name(&nested_path) else {
+            continue;
+        };
+        if entry.read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        drop(entry);
+        let Ok(mut nested) = ZipArchive::new(Cursor::new(bytes)) else {
+            continue;
+        };
+        for (manifest, default_loader) in manifests {
+            let mut content = String::new();
+            let Ok(mut file) = nested.by_name(manifest) else {
+                continue;
+            };
+            if file.read_to_string(&mut content).is_err() {
+                continue;
+            }
+            let metadata =
+                parse_mods_toml(&content, detect_toml_loader(&content).unwrap_or(default_loader));
+            match &mut found {
+                None if metadata.mod_id.is_some() => found = Some((metadata, manifest)),
+                Some((primary, _)) => primary
+                    .provided_mod_ids
+                    .extend(metadata.mod_id.into_iter().chain(metadata.provided_mod_ids)),
+                None => {}
+            }
+            break;
+        }
+    }
+    if let Some((primary, _)) = &mut found {
+        let own_id = primary.mod_id.clone();
+        primary.provided_mod_ids.retain(|id| Some(id) != own_id.as_ref());
+        primary.provided_mod_ids.sort();
+        primary.provided_mod_ids.dedup();
+    }
+    found
 }
 
 fn embedded_mod_ids(
@@ -857,6 +921,51 @@ mod tests {
             .map(|dependency| dependency.mod_id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(embedded, vec!["nested_api", "nested_core"]);
+    }
+
+    #[test]
+    fn wrapper_jar_without_own_manifest_uses_the_nested_mod() {
+        // Kotlin for Forge ships as a wrapper: no manifest at the top level, the mod and its
+        // libraries bundled under META-INF/jarjar.
+        let path = std::env::temp_dir().join(format!(
+            "modly-wrapper-{}.jar",
+            uuid::Uuid::new_v4()
+        ));
+        let mut library_bytes = std::io::Cursor::new(Vec::new());
+        let mut library = ZipWriter::new(&mut library_bytes);
+        library.start_file("kotlin/Unit.class", SimpleFileOptions::default()).unwrap();
+        library.write_all(b"class").unwrap();
+        library.finish().unwrap();
+        let mut mod_bytes = std::io::Cursor::new(Vec::new());
+        let mut nested = ZipWriter::new(&mut mod_bytes);
+        nested
+            .start_file("META-INF/neoforge.mods.toml", SimpleFileOptions::default())
+            .unwrap();
+        nested
+            .write_all(b"[[mods]]
+modId = \"kotlinforforge\"
+version = \"5.12.0\"
+displayName = \"Kotlin for Forge\"
+")
+            .unwrap();
+        nested.finish().unwrap();
+
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("META-INF/jarjar/kotlin-stdlib-2.4.0.jar", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(library_bytes.get_ref()).unwrap();
+        zip.start_file("META-INF/jarjar/thedarkcolour.kffmod-5.12.0.jar", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(mod_bytes.get_ref()).unwrap();
+        zip.finish().unwrap();
+
+        let observed = parse_mod_jar_observed_for_loader(&path, LoaderKind::NeoForge).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let (metadata, _) = observed.expect("wrapper jar should use the nested mod manifest");
+        assert_eq!(metadata.mod_id.as_deref(), Some("kotlinforforge"));
+        assert_eq!(metadata.name, "Kotlin for Forge");
+        assert_eq!(metadata.version, "5.12.0");
+        assert!(matches!(metadata.loader, LoaderKind::NeoForge));
     }
 
     #[test]

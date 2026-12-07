@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import { changeFindings } from "@/lib/change-plan";
 import { startModDeletionJob, useModDeletionJob } from "@/store/mod-deletion-job";
-import { startModUpdateJob, useModUpdateJob } from "@/store/mod-update-job";
+import { releasePlannedDownloads, startModUpdateJob, useModUpdateJob } from "@/store/mod-update-job";
+import { resolveUpdates, type RequirementIo, type UpdateResolution } from "@/lib/update-requirements";
+import { createRequirementIo } from "@/lib/requirement-io";
 import { acquireModChangeJob, releaseModChangeJob, useModChangeJobLock } from "@/store/mod-change-job-lock";
 import type { ChangePlan, ChangeRequest, Instance, ModFile, UpdateRow } from "@/lib/types";
 
@@ -32,47 +34,113 @@ export function ChangePlanDialog(props: ChangePlanDialogProps) {
 }
 
 function BulkUpdateDialog({ requests, instance, mods = [], updateRows = [], onClose }: ChangePlanDialogProps) {
+  const rows = useMemo(
+    () => requests.map((request) => updateRows.find((row) => row.itemId === request.targetModId)).filter((row): row is UpdateRow => !!row?.latestFile),
+    [requests, updateRows]
+  );
+  const ready = rows.length === requests.length;
+  return <RequirementReviewDialog
+    title="Review Mod Update"
+    instance={instance}
+    updateRows={updateRows}
+    unavailable={ready ? null : "Update details are missing. Check updates again."}
+    resolve={(io, onProgress, projectByModFileId) => resolveUpdates(instance!, rows, mods, io, onProgress, projectByModFileId)}
+    onClose={onClose}
+  />;
+}
+
+/** Downloads and checks a set of changes plus everything they require, then installs them on confirm. */
+export function RequirementReviewDialog({ title, confirmLabel = "Update", instance, updateRows, unavailable = null, resolve, onStarted, onClose }: {
+  title: string;
+  confirmLabel?: string;
+  instance: Instance | null | undefined;
+  updateRows: UpdateRow[];
+  unavailable?: string | null;
+  resolve: (io: RequirementIo, onProgress: (label: string) => void, projectByModFileId: Map<string, string>) => Promise<UpdateResolution>;
+  onStarted?: () => void;
+  onClose: () => void;
+}) {
   const queryClient = useQueryClient();
   const activeJob = useModChangeJobLock((lock) => lock.activeJob);
-  const reviewById = new Map(updateRows.map((row) => [row.itemId, row]));
-  const namesById = new Map(mods.map((mod) => [mod.id, mod.metadata?.name?.trim() || mod.fileName]));
-  const ready = requests.every((request) => request.targetModId && reviewById.get(request.targetModId)?.latestFile);
+  const [resolution, setResolution] = useState<UpdateResolution | null>(null);
+  const [progress, setProgress] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const handedOff = useRef(false);
+  const ready = !unavailable;
 
+  useEffect(() => {
+    if (!instance || !ready) return;
+    let cancelled = false;
+    let result: UpdateResolution | null = null;
+    const io = createRequirementIo(instance.id);
+    const projectByModFileId = new Map(updateRows.filter((row) => row.projectId && row.matchConfidence === "exact").map((row) => [row.itemId, row.projectId!]));
+    resolve(io, (label) => { if (!cancelled) setProgress(label); }, projectByModFileId)
+      .then((resolved) => {
+        result = resolved;
+        if (cancelled) void releasePlannedDownloads(resolved);
+        else setResolution(resolved);
+      })
+      .catch((cause) => { if (!cancelled) setError(String(cause)); });
+    return () => {
+      cancelled = true;
+      if (result && !handedOff.current) void releasePlannedDownloads(result);
+    };
+  }, [instance?.id, ready]);
+
+  const runnable = resolution?.items.filter((item) => !resolution.blocked.has(item.group)) ?? [];
   const applyAll = () => {
-    if (instance && startModUpdateJob(requests, updateRows, instance, queryClient)) onClose();
+    if (!instance || !resolution) return;
+    handedOff.current = true;
+    if (startModUpdateJob(resolution, updateRows, instance, queryClient)) {
+      onStarted?.();
+      onClose();
+    } else handedOff.current = false;
   };
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Review Mod Update</DialogTitle>
-          <DialogDescription className="sr-only">Review the selected mod updates.</DialogDescription>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription className="sr-only">Review the selected changes and anything they require.</DialogDescription>
         </DialogHeader>
-        {ready ? (
-          <div className="modly-modal-scrollbar max-h-80 overflow-y-auto rounded-md border border-[var(--color-border)]">
-            <table className="w-full table-fixed text-sm">
-              <caption className="sr-only">Mods to update</caption>
-              <tbody>
-                {requests.map((request, index) => {
-                  const row = reviewById.get(request.targetModId!)!;
-                  return (
-                    <tr key={request.targetModId ?? index} className="h-16 border-b border-[var(--color-border)] last:border-b-0">
-                      <td className="h-16 px-4 py-2">
-                        <p className="truncate font-medium">{namesById.get(row.itemId) ?? row.fileName}</p>
-                        <p className="truncate text-xs text-[var(--color-muted-foreground)]">{row.currentVersion ?? "Unknown"} → {row.latestVersion ?? "Unknown"}</p>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+        {!ready ? (
+          <p role="alert" className="text-sm text-[var(--color-destructive)]">{unavailable}</p>
+        ) : error ? (
+          <p role="alert" className="text-sm text-[var(--color-destructive)]">{error}</p>
+        ) : !resolution ? (
+          <div role="status" className="flex items-center gap-3 rounded-md border border-[var(--color-border)] p-4 text-sm">
+            <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin text-[var(--color-primary)]" />
+            <div className="min-w-0">
+              <p className="font-medium">Checking requirements</p>
+              <p className="truncate text-xs text-[var(--color-muted-foreground)]">{progress}</p>
+            </div>
           </div>
-        ) : <p role="alert" className="text-sm text-[var(--color-destructive)]">Update details are missing. Check updates again.</p>}
+        ) : (
+          <div className="modly-modal-scrollbar max-h-80 overflow-y-auto rounded-md border border-[var(--color-border)]">
+            <ul className="text-sm">
+              {resolution.items.map((item) => {
+                const blockedReason = resolution.blocked.get(item.group);
+                return (
+                  <li key={`${item.group}:${item.key}`} className="border-b border-[var(--color-border)] px-4 py-2.5 last:border-b-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <p className={`min-w-0 truncate font-medium ${blockedReason ? "text-[var(--color-muted-foreground)] line-through" : ""}`}>{item.name}</p>
+                      {item.isNew && <span className="shrink-0 rounded-sm border border-[var(--color-primary)] px-1.5 text-[11px] font-semibold text-[var(--color-primary)]">New</span>}
+                      {item.versionType !== "release" && <span className="shrink-0 rounded-sm border border-[var(--color-warning)] px-1.5 text-[11px] font-semibold capitalize text-[var(--color-warning)]">{item.versionType}</span>}
+                    </div>
+                    <p className="truncate text-xs text-[var(--color-muted-foreground)]">{item.isNew ? `Install ${item.toVersion ?? ""}` : `${item.fromVersion ?? "Unknown"} → ${item.toVersion ?? "Unknown"}`}{item.reason ? ` · ${item.reason}` : ""}</p>
+                    {blockedReason && item === resolution.items.find((other) => other.group === item.group) && <p className="mt-1 text-xs text-[var(--color-destructive)]">{blockedReason}</p>}
+                  </li>
+                );
+              })}
+              {resolution.items.length === 0 && [...resolution.blocked.values()].map((reason) => <li key={reason} className="px-4 py-2.5 text-xs text-[var(--color-destructive)]">{reason}</li>)}
+            </ul>
+          </div>
+        )}
         {activeJob && <p role="status" className="text-sm text-[var(--color-muted-foreground)]">Another mod change is running. See its status in Workers.</p>}
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={!ready || !instance || !!activeJob} onClick={applyAll}>Update ({requests.length})</Button>
+          <Button disabled={!resolution || runnable.length === 0 || !instance || !!activeJob} onClick={applyAll}>{confirmLabel} ({runnable.length})</Button>
         </div>
       </DialogContent>
     </Dialog>

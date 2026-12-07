@@ -1,31 +1,31 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
-  Activity,
   AlertTriangle,
   Archive,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Download,
   FolderOpen,
   FolderSearch,
-  Image,
-  ListChecks,
-  Package,
   RefreshCw,
-  ShieldAlert,
   Heart,
-  Tags,
+  Layers,
+  Package,
+  ScrollText,
+  PackageOpen,
 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ThemedSelect } from "@/components/ui/themed-select";
-import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ExportZipDialog } from "@/components/instances/ExportZipDialog";
 import { PageShell } from "@/components/layout/PageShell";
-import { PackOverview } from "@/components/dashboard/PackOverview";
+import { Dot, Legend, Panel, SegmentBar, scaleSegments, type Tone } from "@/components/layout/Panel";
 import { useCategories } from "@/hooks/useCategories";
 import { useInstances } from "@/hooks/useInstances";
 import { useMods } from "@/hooks/useMods";
@@ -34,13 +34,13 @@ import { useAppStore } from "@/store/app";
 import { startPackHealthJob, usePackHealthJob } from "@/store/pack-health-job";
 import { startInstanceExportZipJob, useExportZipJob } from "@/store/export-zip-job";
 import { api } from "@/lib/api";
+import { categoryColor } from "@/lib/category-color";
 import { buildExportDefaultPath } from "@/lib/export-paths";
 import { getResolvedConfigPath } from "@/lib/instance-paths";
-import { formatDate, formatLoader } from "@/lib/utils";
+import { formatDate } from "@/lib/utils";
 import type {
   ConfigTreeNode,
   Instance,
-  LogEntry,
   MinecraftScanResult,
   ModFile,
 } from "@/lib/types";
@@ -67,11 +67,12 @@ export function DashboardPage() {
   const { data: datapacks = [], isLoading: datapacksLoading } = usePacks(instanceId, "datapack");
   const healthRunning = usePackHealthJob((job) => job.status === "running");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [attentionOpen, setAttentionOpen] = useState(false);
   const resolvedConfigPath = selectedInstance
     ? getResolvedConfigPath(selectedInstance)
     : null;
 
-  const { data: scanSummary, isFetching: checkingFolders, isLoading: scanSummaryLoading } = useQuery({
+  const { data: scanSummary, isLoading: scanSummaryLoading } = useQuery({
     queryKey: ["dashboard-scan-summary", selectedInstance?.gameDir],
     queryFn: () => api.scan.path(selectedInstance!.gameDir),
     enabled: !!selectedInstance,
@@ -155,17 +156,99 @@ export function DashboardPage() {
             disabledMods: planningStats.disabledMods,
             uncategorizedMods: planningStats.uncategorizedMods,
             duplicateFiles: planningStats.duplicateFiles,
-            healthCheck: latestHealthCheck,
           })
         : [],
-    [latestHealthCheck, planningStats, scanSummary, selectedInstance]
+    [planningStats, scanSummary, selectedInstance]
   );
 
+  const { data: updateCheck = null, isLoading: updateCheckLoading } = useQuery({
+    queryKey: ["update-check-saved", instanceId],
+    queryFn: () => api.updates.latest(instanceId!),
+    enabled: !!instanceId,
+  });
+  const { data: latestCrash = null } = useQuery({
+    queryKey: ["crash-latest", instanceId],
+    queryFn: () => api.crash.latest(instanceId!),
+    enabled: !!instanceId,
+  });
+  const findings = useMemo(() => latestHealthCheck?.result.findings ?? [], [latestHealthCheck]);
+  // Pack Health now reports crashes itself; the saved analysis row only covers older health checks.
+  const separateCrash = findings.some((finding) => finding.category === "Crashes") ? null : latestCrash;
+  const severity = useMemo(() => ({
+    error: findings.filter((finding) => finding.severity === "error").length,
+    warning: findings.filter((finding) => finding.severity === "warning").length + attentionItems.length + (separateCrash ? 1 : 0),
+    info: findings.filter((finding) => finding.severity === "info").length,
+  }), [attentionItems.length, findings, separateCrash]);
+  const healthTone: Tone | null = !latestHealthCheck ? null : severity.error ? "error" : severity.warning ? "warning" : "good";
+  const healthLabel = !latestHealthCheck ? "Not checked" : severity.error ? "Needs attention" : severity.warning ? "Needs review" : "Healthy";
+  const categoryBreakdown = useMemo(() => {
+    const counts = new Map<string, { name: string; color: string | null; count: number }>();
+    let uncategorized = 0;
+    for (const mod of mods) {
+      if (!mod.enabled) continue;
+      if (mod.categories.length === 0) uncategorized += 1;
+      for (const category of mod.categories) {
+        const entry = counts.get(category.id) ?? { name: category.name, color: categoryColor(category), count: 0 };
+        entry.count += 1;
+        counts.set(category.id, entry);
+      }
+    }
+    const rows = [...counts.entries()].map(([id, entry]) => ({ id, ...entry })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    if (uncategorized > 0) rows.push({ id: "uncategorized", name: "Uncategorized", color: null, count: uncategorized });
+    return rows;
+  }, [mods]);
+  const newestMod = useMemo(
+    () => mods.reduce<ModFile | null>((newest, mod) => (!newest || mod.installedAt > newest.installedAt ? mod : newest), null),
+    [mods]
+  );
+  const modNames = useMemo(() => new Map(mods.map((mod) => [mod.filePath, mod.metadata?.name ?? mod.fileName])), [mods]);
+  const availableUpdates = useMemo(() => updateCheck?.rows.filter((row) => row.status === "updateAvailable") ?? [], [updateCheck]);
+  const oldestUpdate = useMemo(
+    () => availableUpdates.reduce<(typeof availableUpdates)[number] | null>((oldest, row) =>
+      !oldest || (row.releaseDate && (!oldest.releaseDate || row.releaseDate < oldest.releaseDate)) ? row : oldest, null),
+    [availableUpdates]
+  );
+  const attentionRows = useMemo(() => {
+    const rows: { key: string; label: string; detail: string; tone: Tone; to: string }[] = [];
+    if (!latestHealthCheck) rows.push({ key: "health", label: "Pack Health", detail: "Not checked", tone: "note", to: "/health" });
+    for (const severityLevel of ["error", "warning"] as const) {
+      for (const finding of findings) {
+        if (finding.severity === severityLevel) rows.push({ key: finding.id, label: finding.category, detail: finding.title, tone: severityLevel, to: `/health?category=${finding.category}` });
+      }
+    }
+    if (separateCrash) rows.push({ key: "crash", label: "Diagnostics", detail: `${separateCrash.exceptionType ?? "Saved crash analysis"} · ${plural(separateCrash.candidates.length, "Lead")}`, tone: "warning", to: "/logs" });
+    for (const item of attentionItems) rows.push({ key: item.title, label: "Pack", detail: item.title, tone: "warning", to: "/mods" });
+    return rows;
+  }, [attentionItems, findings, separateCrash, latestHealthCheck]);
+
+
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col gap-6">
       <PageShell
         title="Dashboard"
-        description="Inspect, diagnose, plan changes, and verify your pack"
+        controls={selectedInstance && (
+          <>
+            <ThemedSelect
+              className="min-w-[11rem]"
+              value={instanceId ?? ""}
+              onValueChange={(value) => setSelectedInstance(value || null)}
+              aria-label="Select instance"
+              options={instances.map((instance) => ({ value: instance.id, label: instance.name }))}
+            />
+            <Button variant="outline" onClick={() => api.files.openInExplorer(selectedInstance.gameDir)}>
+              <FolderOpen className="h-4 w-4" />
+              Open folder
+            </Button>
+            <Button variant="outline" onClick={() => setExportDialogOpen(true)} disabled={exportRunning}>
+              <Archive className="h-4 w-4" />
+              Export ZIP
+            </Button>
+            <Button onClick={() => scanAllMutation.mutate(selectedInstance)} disabled={scanAllMutation.isPending}>
+              <RefreshCw className={`h-4 w-4 ${scanAllMutation.isPending ? "animate-spin" : ""}`} />
+              Scan all
+            </Button>
+          </>
+        )}
       />
 
       {instancesLoading ? (
@@ -176,170 +259,135 @@ export function DashboardPage() {
         <DashboardSkeleton />
       ) : (
         <>
-          <Card>
-            <CardContent className="grid gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="truncate text-2xl font-semibold">
-                    {selectedInstance.name}
-                  </h2>
-                  <ThemedSelect
-                    className="max-w-full min-w-[11rem]"
-                    value={instanceId ?? ""}
-                    onValueChange={(value) => setSelectedInstance(value || null)}
-                    aria-label="Select instance"
-                    options={[{ value: "", label: "Select instance" }, ...instances.map((instance) => ({ value: instance.id, label: instance.name }))]}
-                  />
-                  <Badge variant="secondary">{formatLoader(selectedInstance.loader)}</Badge>
-                  {selectedInstance.mcVersion && (
-                    <Badge variant="outline">{selectedInstance.mcVersion}</Badge>
-                  )}
-                </div>
-                <p className="mt-2 truncate text-sm text-[var(--color-muted-foreground)]">
-                  {selectedInstance.gameDir}
-                </p>
-                <div className="mt-4 grid gap-3 sm:grid-cols-3">
-                  <Metric label="Mods" value={mods.length} detail={`${planningStats.enabledMods} enabled`} />
-                  <DsrPacksMetric
-                    datapacks={datapacks.length}
-                    shaderPacks={shaderPacks.length}
-                    resourcePacks={resourcePacks.length}
-                  />
-                  <Metric label="Config Files" value={planningStats.configCount} />
-                </div>
-              </div>
-
-              <div className="flex flex-col justify-center gap-3 rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/35 p-3.5">
-                <p className="px-0.5 text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-muted-foreground)]">Actions</p>
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    onClick={() => scanAllMutation.mutate(selectedInstance)}
-                    disabled={scanAllMutation.isPending}
-                  >
-                    <RefreshCw
-                      className={`h-4 w-4 ${scanAllMutation.isPending ? "animate-spin" : ""}`}
-                    />
-                    Scan All
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => api.files.openInExplorer(selectedInstance.gameDir)}
-                  >
-                    <FolderOpen className="h-4 w-4" />
-                    Folder
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => startPackHealthJob(selectedInstance, queryClient)}
-                    disabled={healthRunning}
-                  >
-                    <Heart className={`h-4 w-4 ${healthRunning ? "animate-pulse" : ""}`} />
-                    Pack Health
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => setExportDialogOpen(true)}
-                    disabled={exportRunning}
-                  >
-                    <Archive className="h-4 w-4" />
-                    Export ZIP
-                  </Button>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <PackOverview instance={selectedInstance} />
-
-          <div className="grid gap-5 xl:grid-cols-[0.9fr_1.1fr]">
-            <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <ShieldAlert className="h-4 w-4 text-[var(--color-primary)]" />
-                  Status
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {checkingFolders && <Progress value={undefined} className="animate-pulse" />}
-                {attentionItems.length === 0 ? (
-                  <AttentionRow
-                    tone="good"
-                    title="No issues"
-                    detail="Nothing flagged."
-                  />
-                ) : (
-                  attentionItems.map((item) => (
-                    <AttentionRow
-                      key={item.title}
-                      tone={item.tone}
-                      title={item.title}
-                      detail={item.detail}
-                    />
-                  ))
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <ListChecks className="h-4 w-4 text-[var(--color-primary)]" />
-                  Breakdown
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="grid gap-3 sm:grid-cols-2">
-                <BreakdownItem
-                  icon={Tags}
-                  label="Uncategorized Mods"
-                  value={planningStats.uncategorizedMods}
-                  total={mods.length}
-                />
-                <BreakdownItem
-                  icon={AlertTriangle}
-                  label="Unknown Metadata"
-                  value={planningStats.unknownMods}
-                  total={mods.length}
-                />
-                <BreakdownItem
-                  icon={Package}
-                  label="Disabled Mods"
-                  value={planningStats.disabledMods}
-                  total={mods.length}
-                />
-                <BreakdownItem
-                  icon={Image}
-                  label="Visual Add-ons"
-                  value={resourcePacks.length + shaderPacks.length + datapacks.length}
-                  total={resourcePacks.length + shaderPacks.length + datapacks.length + mods.length}
-                />
-              </CardContent>
-            </Card>
+          <div className="flex flex-wrap items-stretch gap-4">
+            <StatCard
+              icon={<Package className="h-4 w-4" />}
+              label="Mods"
+              value={mods.length}
+              extension={newestMod && (
+                <>
+                  <span className="block max-w-56 truncate text-sm font-medium">{newestMod.metadata?.name ?? newestMod.fileName}</span>
+                  <span className="mt-1 block text-xs text-[var(--color-muted-foreground)]">{formatDay(newestMod.installedAt)}</span>
+                </>
+              )}
+            />
+            <StatCard
+              icon={<Layers className="h-4 w-4" />}
+              label="Packs"
+              value={resourcePacks.length + shaderPacks.length + datapacks.length}
+              extension={
+                <span className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1 text-sm">
+                  <span className="text-[var(--color-muted-foreground)]">Resource</span><span className="text-right tabular-nums">{resourcePacks.length}</span>
+                  <span className="text-[var(--color-muted-foreground)]">Shader</span><span className="text-right tabular-nums">{shaderPacks.length}</span>
+                  <span className="text-[var(--color-muted-foreground)]">Data</span><span className="text-right tabular-nums">{datapacks.length}</span>
+                </span>
+              }
+            />
+            <StatCard
+              icon={<Download className="h-4 w-4" />}
+              label="Updates"
+              value={updateCheckLoading ? null : updateCheck ? availableUpdates.length : "–"}
+              highlight={availableUpdates.length > 0}
+              extension={oldestUpdate && (
+                <>
+                  <span className="block max-w-56 truncate text-sm font-medium">{modNames.get(oldestUpdate.filePath) ?? oldestUpdate.fileName}</span>
+                  <span className="mt-1 block text-xs tabular-nums text-[var(--color-muted-foreground)]">{oldestUpdate.currentVersion ?? "?"} → {oldestUpdate.latestVersion ?? "?"}</span>
+                  {oldestUpdate.releaseDate && <span className="block text-xs text-[var(--color-muted-foreground)]">{formatDay(oldestUpdate.releaseDate)}</span>}
+                </>
+              )}
+            />
           </div>
 
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-3">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Activity className="h-4 w-4 text-[var(--color-primary)]" />
-                Recent Activity
-              </CardTitle>
-              <Button asChild variant="ghost" size="sm">
-                <Link to="/logs">View logs</Link>
-              </Button>
-            </CardHeader>
-            <CardContent>
-              {recentActivity.length === 0 ? (
-                <p className="text-sm text-[var(--color-muted-foreground)]">
-                  No activity.
-                </p>
-              ) : (
-                <div className="divide-y divide-[var(--color-border)]">
-                  {recentActivity.map((log) => (
-                    <ActivityRow key={log.id} log={log} />
-                  ))}
+          <section className="rounded-sm border border-[var(--color-border)] bg-[var(--color-card)] p-8">
+            <div className="min-w-0">
+              <div className="mb-6 flex items-center gap-3">
+                {healthTone === "error" || healthTone === "warning"
+                  ? <AlertTriangle className="h-6 w-6" style={{ color: healthTone === "error" ? "var(--color-destructive)" : "var(--color-warning)" }} />
+                  : healthTone === "good" ? <CheckCircle2 className="h-6 w-6 text-[var(--color-success)]" /> : <Heart className="h-6 w-6 text-[var(--color-muted-foreground)]" />}
+                <span className="text-2xl font-semibold">{healthLabel}</span>
+                <Button variant="ghost" size="sm" className="ml-auto" onClick={() => startPackHealthJob(selectedInstance, queryClient)} disabled={healthRunning}>
+                  <Heart className={`h-4 w-4 ${healthRunning ? "animate-pulse" : ""}`} />
+                  Check
+                </Button>
+              </div>
+              <SegmentBar segments={scaleSegments([["error", severity.error], ["warning", severity.warning], ["note", severity.info]])} label={`${severity.error} errors, ${severity.warning} warnings, ${severity.info} notes`} />
+              {(latestHealthCheck || attentionRows.length > 0) && (
+                <div className="mt-4 flex flex-wrap items-center gap-4">
+                  {(latestHealthCheck || severity.warning > 0) && <Legend items={[["error", plural(severity.error, "Error")], ["warning", plural(severity.warning, "Warning")], ["note", plural(severity.info, "Note")]]} />}
+                  {attentionRows.length > 0 && (
+                    <Button variant="ghost" size="sm" className="ml-auto" aria-expanded={attentionOpen} aria-controls="attention-list" onClick={() => setAttentionOpen((open) => !open)}>
+                      View Detailed
+                      <ChevronDown className={`h-4 w-4 transition-transform duration-150 motion-reduce:transition-none ${attentionOpen ? "rotate-180" : ""}`} />
+                    </Button>
+                  )}
                 </div>
               )}
-            </CardContent>
-          </Card>
+              {attentionRows.length > 0 && (
+                <div
+                  id="attention-list"
+                  inert={!attentionOpen}
+                  className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out motion-reduce:transition-none ${attentionOpen ? "mt-6 grid-rows-[1fr] opacity-100" : "mt-0 grid-rows-[0fr] opacity-0"}`}
+                >
+                  <div className="min-h-0 overflow-hidden">
+                    <div className="max-h-[336px] overflow-y-auto border-t border-[var(--color-border)]">
+                      {attentionRows.map((row) => (
+                        <Link key={row.key} to={row.to} className="grid min-h-14 grid-cols-[10px_minmax(0,1fr)_120px_16px] items-center gap-4 border-b border-[var(--color-border)] text-sm last:border-b-0 hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-ring)]">
+                          <Dot tone={row.tone} />
+                          <span className="truncate font-medium">{row.detail}</span>
+                          <span className="truncate text-[var(--color-muted-foreground)]">{row.label}</span>
+                          <ChevronRight aria-hidden="true" className="h-4 w-4 text-[var(--color-muted-foreground)]" />
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <div className="flex flex-wrap gap-6">
+            <Panel className="flex-[3_1_480px]" bodyClassName="max-h-[336px] overflow-y-auto" title="Recent activity" action={<Button asChild variant="ghost" size="sm"><Link to="/logs"><ScrollText aria-hidden="true" className="h-4 w-4" />View Logs</Link></Button>}>
+              {recentActivity.length === 0 ? (
+                <EmptyState icon={ScrollText} title="No activity." className="min-h-32 py-6" />
+              ) : (
+                recentActivity.map((log) => (
+                  <div key={log.id} className="grid h-11 grid-cols-[auto_minmax(0,1fr)] items-center gap-4 whitespace-nowrap border-b border-[var(--color-border)] text-sm last:border-b-0">
+                    <span className="tabular-nums text-[var(--color-muted-foreground)]" title={formatDate(log.createdAt)}>{formatShortDateTime(log.createdAt)}</span>
+                    <span
+                      className="truncate"
+                      style={log.level === "error" ? { color: "var(--color-destructive)" } : log.level === "warn" ? { color: "var(--color-warning)" } : undefined}
+                      title={log.message}
+                    >
+                      {log.message}
+                    </span>
+                  </div>
+                ))
+              )}
+            </Panel>
+
+            <Panel className="flex-[2_1_320px]" bodyClassName="max-h-[336px] overflow-y-auto" title="Composition">
+              {categoryBreakdown.length === 0 ? (
+                <EmptyState icon={PackageOpen} title="No enabled mods." className="min-h-32 py-6" />
+              ) : (
+                <>
+                  <div role="img" aria-label={categoryBreakdown.map((row) => `${row.name} ${row.count}`).join(", ")} className="flex gap-1 pb-2 pt-6">
+                    {categoryBreakdown.map((row) => (
+                      <span key={row.id} className="h-6" style={{ flexGrow: row.count, background: row.color ?? "var(--color-muted-foreground)" }} />
+                    ))}
+                  </div>
+                  {categoryBreakdown.map((row) => (
+                    <div key={row.id} className="flex h-11 items-center justify-between gap-4 border-b border-[var(--color-border)] text-sm last:border-b-0">
+                      <span className="inline-flex min-w-0 items-center gap-3">
+                        <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0" style={{ background: row.color ?? "var(--color-muted-foreground)" }} />
+                        <span className={`truncate ${row.color ? "" : "text-[var(--color-muted-foreground)]"}`}>{row.name}</span>
+                      </span>
+                      <span className="tabular-nums">{row.count}</span>
+                    </div>
+                  ))}
+                </>
+              )}
+            </Panel>
+          </div>
 
           <ExportZipDialog
             instance={selectedInstance}
@@ -364,6 +412,40 @@ export function DashboardPage() {
   );
 }
 
+function StatCard({ icon, label, value, extension, highlight = false }: {
+  icon: ReactNode;
+  label: string;
+  value: ReactNode | null;
+  extension?: ReactNode;
+  highlight?: boolean;
+}) {
+  return (
+    <div
+      tabIndex={extension ? 0 : undefined}
+      className={`group flex rounded-sm border bg-[var(--color-card)] transition-colors duration-150 hover:border-[var(--color-primary)] hover:bg-[var(--color-secondary)] focus-visible:border-[var(--color-primary)] focus-visible:outline-none ${
+        highlight ? "border-[var(--color-primary)]" : "border-[var(--color-border)]"
+      }`}
+    >
+      <div className="flex w-36 flex-col justify-between gap-2 px-5 py-4">
+        <span className="flex items-center gap-2 text-sm text-[var(--color-muted-foreground)] transition-colors group-hover:text-[var(--color-foreground)]">
+          <span className={highlight ? "text-[var(--color-primary)]" : ""}>{icon}</span>
+          {label}
+        </span>
+        {value === null
+          ? <Skeleton className="h-8 w-12" />
+          : <span className={`block text-[28px] font-semibold leading-8 tabular-nums ${highlight ? "text-[var(--color-primary)]" : ""}`}>{value}</span>}
+      </div>
+      {extension && (
+        <div className="grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,opacity] duration-200 ease-out group-hover:grid-cols-[1fr] group-hover:opacity-100 group-focus-visible:grid-cols-[1fr] group-focus-visible:opacity-100 motion-reduce:transition-none">
+          <div className="overflow-hidden">
+            <div className="flex h-full flex-col justify-center whitespace-nowrap border-l border-[var(--color-border)] px-5 py-4">{extension}</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DashboardSkeleton() {
   return (
     <div aria-busy="true" aria-label="Loading dashboard" className="space-y-5">
@@ -375,129 +457,20 @@ function DashboardSkeleton() {
 
 function EmptyDashboard() {
   return (
-    <Card>
-      <CardContent className="flex min-h-72 flex-col items-center justify-center gap-3 p-6 text-center">
-        <FolderSearch className="h-10 w-10 text-[var(--color-primary)]" />
-        <div>
-          <h2 className="text-lg font-semibold">No modpack selected</h2>
-          <p className="mt-1 max-w-md text-sm text-[var(--color-muted-foreground)]">
-            Create or select an instance to continue.
-          </p>
-        </div>
-        <Button asChild>
-          <Link to="/instances">Go to Instances</Link>
-        </Button>
-      </CardContent>
-    </Card>
+    <EmptyState framed icon={FolderSearch} title="No instances." action={<Button asChild><Link to="/instances">Open Instances</Link></Button>} />
   );
 }
 
-function Metric({
-  label,
-  value,
-  detail,
-}: {
-  label: string;
-  value: number;
-  detail?: string;
-}) {
-  return (
-    <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/35 p-3">
-      <p className="text-xs text-[var(--color-muted-foreground)]">{label}</p>
-      <p className="mt-1 text-2xl font-semibold">{value}</p>
-      {detail && <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">{detail}</p>}
-    </div>
-  );
+function formatShortDateTime(iso: string) {
+  return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-function DsrPacksMetric({
-  datapacks,
-  shaderPacks,
-  resourcePacks,
-}: {
-  datapacks: number;
-  shaderPacks: number;
-  resourcePacks: number;
-}) {
-  return (
-    <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/35 p-3">
-      <p className="text-xs text-[var(--color-muted-foreground)]">DSR Packs</p>
-      <p className="mt-1 text-2xl font-semibold tabular-nums">
-        {datapacks} <span className="text-[var(--color-muted-foreground)]">/</span> {shaderPacks} <span className="text-[var(--color-muted-foreground)]">/</span> {resourcePacks}
-      </p>
-      <p className="mt-1 truncate text-xs text-[var(--color-muted-foreground)]">
-        Datapacks / Shaders / Resource packs
-      </p>
-    </div>
-  );
+function formatDay(iso: string) {
+  return new Date(iso).toLocaleDateString();
 }
 
-function AttentionRow({
-  tone,
-  title,
-  detail,
-}: {
-  tone: "good" | "warn";
-  title: string;
-  detail: string;
-}) {
-  const Icon = tone === "good" ? CheckCircle2 : AlertTriangle;
-  return (
-    <div className="flex gap-3 rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/25 p-3">
-      <Icon
-        className={`mt-0.5 h-4 w-4 shrink-0 ${
-          tone === "good" ? "text-[var(--color-accent)]" : "text-yellow-400"
-        }`}
-      />
-      <div className="min-w-0">
-        <p className="text-sm font-medium">{title}</p>
-        <p className="mt-0.5 text-xs text-[var(--color-muted-foreground)]">{detail}</p>
-      </div>
-    </div>
-  );
-}
-
-function BreakdownItem({
-  icon: Icon,
-  label,
-  value,
-  total,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  value: number;
-  total: number;
-}) {
-  const percent = total > 0 ? Math.round((value / total) * 100) : 0;
-  return (
-    <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-muted)]/25 p-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Icon className="h-4 w-4 shrink-0 text-[var(--color-primary)]" />
-          <p className="truncate text-sm font-medium">{label}</p>
-        </div>
-        <span className="text-sm font-semibold">{value}</span>
-      </div>
-      <Progress value={percent} className="mt-3" />
-      <p className="mt-2 text-xs text-[var(--color-muted-foreground)]">
-        {total > 0 ? `${percent}%` : "0%"}
-      </p>
-    </div>
-  );
-}
-
-function ActivityRow({ log }: { log: LogEntry }) {
-  return (
-    <div className="grid gap-2 py-3 sm:grid-cols-[150px_1fr_auto]">
-      <span className="text-xs text-[var(--color-muted-foreground)]">
-        {formatDate(log.createdAt)}
-      </span>
-      <span className="min-w-0 truncate text-sm">{log.message}</span>
-      <Badge variant={log.level === "error" ? "destructive" : "secondary"}>
-        {log.level}
-      </Badge>
-    </div>
-  );
+function plural(count: number, word: string) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
 function getPlanningStats(
@@ -533,7 +506,6 @@ function getAttentionItems({
   disabledMods,
   uncategorizedMods,
   duplicateFiles,
-  healthCheck,
 }: {
   instance: Instance;
   scanSummary: MinecraftScanResult | undefined;
@@ -542,31 +514,9 @@ function getAttentionItems({
   disabledMods: number;
   uncategorizedMods: number;
   duplicateFiles: number;
-  healthCheck: Awaited<ReturnType<typeof api.mods.healthLatest>>;
 }) {
   const items: Array<{ tone: "good" | "warn"; title: string; detail: string }> = [];
   const detectedKinds = new Set(scanSummary?.detectedPaths.map((path) => path.kind) ?? []);
-
-  const healthErrors = healthCheck?.result.findings.filter((finding) => finding.severity === "error").length ?? 0;
-  if (!healthCheck) {
-    items.push({
-      tone: "warn",
-      title: "Pack Health not checked",
-      detail: "Refresh Pack Health.",
-    });
-  } else if (healthErrors > 0) {
-    items.push({
-      tone: "warn",
-      title: `${healthErrors} Pack Health error${healthErrors === 1 ? "" : "s"}`,
-      detail: `Last checked ${formatDate(healthCheck.checkedAt)}. Open Pack Health for details.`,
-    });
-  } else {
-    items.push({
-      tone: "good",
-      title: "Pack Health has no errors",
-      detail: `Last checked ${formatDate(healthCheck.checkedAt)}.`,
-    });
-  }
 
   if (scanSummary && !scanSummary.minecraftDir) {
     items.push({

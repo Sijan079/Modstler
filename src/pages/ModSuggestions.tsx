@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { api } from "@/lib/api";
 import { Link } from "react-router-dom";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { Ellipsis, ExternalLink, FolderOpen, Lightbulb, Pencil, Plus, Save, Trash2, X } from "lucide-react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { Download, Lightbulb, ListChecks, Loader2, Pencil, Plus, Save, SearchX, Trash2 } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PlatformLinkButton } from "@/components/ui/platform-link-button";
+import { Tooltip } from "@/components/ui/tooltip";
 import { ThemedSelect } from "@/components/ui/themed-select";
 import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { ChangePlanDialog } from "@/components/mods/ChangePlanDialog";
+import { startModInstallJob, startSuggestionInstallJob } from "@/store/mod-update-job";
+import { resolveFixes } from "@/lib/update-requirements";
+import { createRequirementIo } from "@/lib/requirement-io";
 import {
   Dialog,
   DialogContent,
@@ -23,6 +28,7 @@ import { PageShell } from "@/components/layout/PageShell";
 import { PageSearchBar } from "@/components/layout/PageSearchBar";
 import { PageToolbar } from "@/components/layout/PageToolbar";
 import { Skeleton, TableSkeleton } from "@/components/ui/skeleton";
+import { ModEditDialog } from "@/components/mods/ModEditDialog";
 import { ModFilters } from "@/components/mods/ModFilters";
 import { useCategories } from "@/hooks/useCategories";
 import { useInstances } from "@/hooks/useInstances";
@@ -30,7 +36,6 @@ import { useSessionPageState } from "@/hooks/useSessionPageState";
 import {
   useDeleteModSuggestion,
   useModrinthProjectDetails,
-  useModrinthProjects,
   useMods,
   useModSuggestions,
   useSuggestionVersions,
@@ -41,18 +46,16 @@ import type {
   InstanceCategory,
   ModFile,
   ModLoaderKind,
-  ModSide,
   ModrinthProjectSummary,
   ModSuggestion,
   SuggestionVersionOption,
   ChangeRequest,
+  UpdateModMetadataInput,
 } from "@/lib/types";
 import { formatDate, formatLoader } from "@/lib/utils";
 import { normalizeSourceUrl, parseModSourceUrl } from "@/lib/mod-source-url";
 
 const LOADERS: ModLoaderKind[] = ["fabric", "forge", "neoforge", "quilt", "unknown"];
-const VERSION_LOADERS: Array<ModLoaderKind | ""> = ["", "fabric", "forge", "neoforge", "quilt"];
-const SIDES: ModSide[] = ["unknown", "client", "server", "both"];
 
 const defaultFilters: ModListFilters = {
   categoryId: null,
@@ -64,14 +67,10 @@ const defaultFilters: ModListFilters = {
 };
 
 const emptyDraft = {
-  id: null as string | null,
   name: "",
-  version: "",
   loader: "unknown" as ModLoaderKind,
-  side: "unknown" as ModSide,
   sourceUrl: "",
   authors: [] as string[],
-  filePath: "",
   enabled: true,
   categoryIds: [] as string[],
 };
@@ -108,7 +107,7 @@ function createInstallState(
   };
 }
 
-export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } = {}) {
+export function ModSuggestionsPage({ embedded = false, actionsSlot = null }: { embedded?: boolean; actionsSlot?: HTMLElement | null } = {}) {
   const { data: instances = [] } = useInstances();
   const { selectedInstanceId, setSelectedInstance } = useAppStore();
   const instanceId = selectedInstanceId ?? instances[0]?.id ?? null;
@@ -118,14 +117,41 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
   const { data: categories = [] } = useCategories(instanceId);
   const upsertSuggestion = useUpsertModSuggestion();
   const deleteSuggestion = useDeleteModSuggestion();
+  const queryClient = useQueryClient();
+  // Reconcile: find suggestions that are already installed (deeper than the link check below).
+  type Installed = Awaited<ReturnType<typeof api.mods.reconcileSuggestions>>;
+  const [reconcile, setReconcile] = useState<{ running: boolean; found: Installed | null; error: string | null }>({ running: false, found: null, error: null });
+  const runReconcile = async () => {
+    if (!instanceId) return;
+    setReconcile({ running: true, found: null, error: null });
+    try {
+      setReconcile({ running: false, found: await api.mods.reconcileSuggestions(instanceId), error: null });
+    } catch (cause) {
+      setReconcile({ running: false, found: null, error: String(cause) });
+    }
+  };
+  const removeReconciled = async () => {
+    if (!instanceId || !reconcile.found) return;
+    setReconcile((current) => ({ ...current, running: true }));
+    try {
+      for (const item of reconcile.found) await api.mods.deleteSuggestion(item.suggestionId);
+      setReconcile({ running: false, found: null, error: null });
+    } catch (cause) {
+      setReconcile((current) => ({ ...current, running: false, error: String(cause) }));
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ["mod-suggestions", instanceId] });
+    }
+  };
+  const reconcileButton = <Button variant="ghost" className="border border-[var(--color-border)] bg-transparent hover:border-[var(--color-primary)] hover:bg-transparent hover:text-[var(--color-primary)]" disabled={!instanceId || reconcile.running || suggestions.length === 0} onClick={() => void runReconcile()}>
+    {reconcile.running ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : <ListChecks aria-hidden="true" className="h-4 w-4" />}Reconcile
+  </Button>;
   const suggestionVersions = useSuggestionVersions();
-  const [changeRequests, setChangeRequests] = useState<ChangeRequest[]>([]);
 
   const [search, setSearch] = useSessionPageState("suggestions.search", "");
   const [filters, setFilters] = useSessionPageState<ModListFilters>("suggestions.filters", defaultFilters);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState(emptyDraft);
   const [editorOpen, setEditorOpen] = useState(false);
+  const [editingSuggestion, setEditingSuggestion] = useState<ModSuggestion | null>(null);
   const [manualMetadataOpen, setManualMetadataOpen] = useState(false);
   const [importedSourceUrl, setImportedSourceUrl] = useState<string | null>(null);
   const [pendingDeleteSuggestion, setPendingDeleteSuggestion] =
@@ -143,18 +169,6 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
     error: editorProjectError,
   } = useModrinthProjectDetails(draftProjectId);
 
-  const selectedSuggestion =
-    suggestions.find((suggestion) => suggestion.id === selectedId) ?? null;
-  const preview = parseModSourceUrl(selectedSuggestion?.sourceUrl);
-  const previewProjectId = preview?.platform === "modrinth" ? preview.project : null;
-  const {
-    data: previewProjects = [],
-    isLoading: previewProjectLoading,
-    error: previewProjectError,
-  } = useModrinthProjects(
-    previewProjectId ? [previewProjectId] : []
-  );
-  const previewProject = previewProjects[0] ?? null;
   const filteredSuggestions = useMemo(
     () => filterMods(suggestions, search, filters),
     [filters, search, suggestions]
@@ -218,7 +232,7 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
     if (source?.platform !== "modrinth") {
       if (suggestion.filePath) {
         if (!instanceId) return;
-        setChangeRequests([{ kind: "add", instanceId, suggestionId: suggestion.id, sourcePath: suggestion.filePath }]);
+        if (selectedInstance) installInBackground({ kind: "add", instanceId, suggestionId: suggestion.id, sourcePath: suggestion.filePath }, suggestion, null);
         return;
       }
       openInstallState(
@@ -226,18 +240,17 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
         "",
         selectedInstance?.mcVersion ?? "",
         source?.platform === "curseforge"
-          ? "This suggestion points to CurseForge. Download from the source page first, attach the jar, then add it."
-          : "Add a Modrinth source URL or attach a local jar before installing this suggestion."
+          ? "CurseForge mods can't be installed from here. Download it from the mod page."
+          : "Add a Modrinth link to install this mod."
       );
       return;
     }
 
+    // The instance decides the loader and Minecraft version, not the saved suggestion.
     const nextLoader =
-      suggestion.metadata?.loader && suggestion.metadata.loader !== "unknown"
-        ? suggestion.metadata.loader
-        : selectedInstance?.loader === "vanilla"
-          ? ""
-          : ((selectedInstance?.loader ?? "") as ModLoaderKind | "");
+      selectedInstance?.loader === "vanilla"
+        ? ""
+        : ((selectedInstance?.loader ?? "") as ModLoaderKind | "");
     const nextGameVersion = selectedInstance?.mcVersion ?? "";
 
     openInstallState(suggestion, nextLoader, nextGameVersion);
@@ -261,32 +274,10 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
     }
   };
 
-  const reloadInstallVersions = async () => {
-    if (!installState.target) return;
-    setInstallState((current) => ({
-      ...current,
-      error: null,
-      versionOptions: [],
-      selectedVersionId: "",
-    }));
-
-    try {
-      const versions = await suggestionVersions.mutateAsync({
-        suggestionId: installState.target.id,
-        gameVersion: installState.gameVersion.trim() || null,
-        loader: installState.loader || null,
-      });
-      setInstallState((current) => ({
-        ...current,
-        versionOptions: versions,
-        selectedVersionId: versions[0]?.versionId ?? "",
-      }));
-    } catch (error) {
-      setInstallState((current) => ({
-        ...current,
-        error: error instanceof Error ? error.message : String(error),
-      }));
-    }
+  const installInBackground = (request: ChangeRequest, suggestion: ModSuggestion, version: string | null) => {
+    if (!selectedInstance) return;
+    const name = suggestion.metadata?.name ?? suggestion.fileName;
+    if (!startModInstallJob([{ request, name, version }], selectedInstance, queryClient)) showToast(`${name} is already queued.`);
   };
 
   const confirmInstallSuggestion = async () => {
@@ -295,16 +286,27 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
       (option) => option.versionId === installState.selectedVersionId
     );
 
-    if (chosen) {
-      setChangeRequests([{ kind: "add", instanceId, suggestionId: installState.target.id,
+    const source = parseModSourceUrl(installState.target.sourceUrl);
+    if (chosen && source?.platform === "modrinth" && selectedInstance) {
+      // Plans the picked version plus any libraries it needs, then installs them together.
+      const target = installState.target;
+      const name = target.metadata?.name ?? target.fileName;
+      const instance = selectedInstance;
+      const seed = { kind: "add" as const, projectId: null, slug: source.project, title: name, versionId: chosen.versionId, suggestionId: target.id };
+      if (!startSuggestionInstallJob(name, instance, queryClient, async (onProgress) =>
+        resolveFixes(instance, await api.mods.truth(instance.id), [seed], mods, createRequirementIo(instance.id), onProgress))) {
+        showToast(`${name} is already queued.`);
+      }
+    } else if (chosen) {
+      installInBackground({ kind: "add", instanceId, suggestionId: installState.target.id,
         versionId: chosen.versionId, downloadUrl: chosen.downloadUrl,
-        fileName: chosen.fileName, expectedSha256: chosen.expectedSha256 }]);
+        fileName: chosen.fileName, expectedSha256: chosen.expectedSha256 }, installState.target, chosen.versionNumber);
     } else if (installState.target.filePath) {
-      setChangeRequests([{ kind: "add", instanceId, suggestionId: installState.target.id, sourcePath: installState.target.filePath }]);
+      installInBackground({ kind: "add", instanceId, suggestionId: installState.target.id, sourcePath: installState.target.filePath }, installState.target, null);
     } else {
       setInstallState((current) => ({
         ...current,
-        error: "Pick a compatible version or attach a local jar first.",
+        error: "Pick a version first.",
       }));
       return;
     }
@@ -312,23 +314,32 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
     resetInstallState();
   };
 
-  const editSuggestion = (suggestion: ModSuggestion) => {
-    setSelectedId(suggestion.id);
-    setDraft({
-      id: suggestion.id,
-      name: suggestion.metadata?.name ?? suggestion.fileName,
-      version: suggestion.metadata?.version === "?" ? "" : suggestion.metadata?.version ?? "",
-      loader: suggestion.metadata?.loader ?? "unknown",
-      side: suggestion.metadata?.side ?? "unknown",
-      sourceUrl: suggestion.sourceUrl ?? "",
-      authors: suggestion.metadata?.authors ?? [],
-      filePath: suggestion.filePath ?? "",
-      enabled: suggestion.enabled,
-      categoryIds: suggestion.categories.map((category) => category.id),
-    });
-    setManualMetadataOpen(true);
-    setImportedSourceUrl(parseModSourceUrl(suggestion.sourceUrl)?.url ?? null);
-    setEditorOpen(true);
+  const saveEditedSuggestion = (input: UpdateModMetadataInput) => {
+    if (!editingSuggestion) return;
+    upsertSuggestion.mutate(
+      {
+        id: editingSuggestion.id,
+        instanceId: editingSuggestion.instanceId,
+        fileName: input.name,
+        filePath: editingSuggestion.filePath,
+        enabled: editingSuggestion.enabled,
+        hashSha256: null,
+        sourceUrl: input.sourceUrl,
+        name: input.name,
+        version: input.version,
+        authors: input.authors,
+        loader: input.loader,
+        side: input.side,
+        modIdField: input.modIdField,
+        categoryIds: input.categoryIds,
+      },
+      {
+        onSuccess: () => {
+          setEditingSuggestion(null);
+          showToast("Suggestion updated.");
+        },
+      }
+    );
   };
 
   const resetDraft = () => {
@@ -347,17 +358,6 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
     setEditorOpen(true);
   };
 
-  const pickSuggestionFile = async () => {
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: "Mod JAR", extensions: ["jar"] }],
-    });
-
-    if (typeof selected === "string") {
-      setDraft((current) => ({ ...current, filePath: selected }));
-    }
-  };
-
   const saveDraft = () => {
     if (!instanceId) return;
     const normalizedUrl = normalizeSourceUrl(draft.sourceUrl);
@@ -366,27 +366,24 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
 
     upsertSuggestion.mutate(
       {
-        id: draft.id,
         instanceId,
         fileName: name,
-        filePath: draft.filePath.trim(),
         enabled: draft.enabled,
         hashSha256: null,
         sourceUrl: normalizedUrl || null,
         name,
-        version: draft.version.trim() || "?",
+        version: "?",
         authors: draft.authors,
         loader: draft.loader,
-        side: draft.side,
+        side: "unknown",
         modIdField: null,
         categoryIds: draft.categoryIds,
       },
       {
-        onSuccess: (suggestion) => {
-          setSelectedId(suggestion.id);
+        onSuccess: () => {
           resetDraft();
           setEditorOpen(false);
-          showToast(draft.id ? "Suggestion updated." : "Suggestion added.");
+          showToast("Suggestion added.");
         },
       }
     );
@@ -403,9 +400,6 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
       { instanceId, id: pendingDeleteSuggestion.id },
       {
         onSuccess: () => {
-          if (selectedId === pendingDeleteSuggestion.id) {
-            setSelectedId(null);
-          }
           showToast("Suggestion deleted.");
           setPendingDeleteSuggestion(null);
         },
@@ -426,15 +420,11 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
   const isModrinthDraft = draftSource?.platform === "modrinth";
   const showManualMetadata =
     !isModrinthDraft || manualMetadataOpen || editorProjectError !== null;
-  const selectedSourceUrl = normalizeSourceUrl(selectedSuggestion?.sourceUrl);
 
   return (
     <div className="flex flex-col gap-5">
       {embedded ? (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div><h2 className="font-semibold">Saved suggestions</h2><p className="text-sm text-[var(--color-muted-foreground)]">Review, edit, and install ideas for {selectedInstance?.name ?? "this instance"}.</p></div>
-          <Button onClick={openNewSuggestionModal} disabled={!instanceId}><Plus className="h-4 w-4" />Add Suggestion</Button>
-        </div>
+        actionsSlot && createPortal(<>{reconcileButton}<Button onClick={openNewSuggestionModal} disabled={!instanceId}><Plus className="h-4 w-4" />Add Suggestion</Button></>, actionsSlot)
       ) : <PageShell
         title="Saved suggestions"
         description={`Review additions before installation - ${filteredSuggestions.length} of ${suggestions.length} shown${matchedSuggestionCount > 0 ? ` · ${matchedSuggestionCount} already installed` : ""}`}
@@ -448,6 +438,7 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
               aria-label="Select instance"
               options={[{ value: "", label: "Select instance" }, ...instances.map((instance) => ({ value: instance.id, label: instance.name }))]}
             />
+            {reconcileButton}
             <Button onClick={openNewSuggestionModal} disabled={!instanceId}>
               <Plus className="h-4 w-4" />
               Add Suggestion
@@ -458,36 +449,48 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
 
       <PageToolbar
         search={
-          <PageSearchBar
-            value={search}
-            onChange={setSearch}
-            placeholder="Search suggestions by name, loader, category, source..."
-            activityLabel="mod suggestions"
-            activityContext={selectedInstance?.name}
-          />
-        }
-        filters={
-          <ModFilters
-            filters={filters}
-            onChange={setFilters}
-            categories={categories}
-            instanceId={instanceId}
-            onClear={clearSearchAndFilters}
-            showClear={hasActiveFilters || search.trim().length > 0}
-            showSideFilter={false}
-            showDeletionFilter={false}
-          />
+          <div className="flex min-h-11 min-w-[12rem] max-w-lg flex-1 items-center gap-2">
+            <PageSearchBar
+              value={search}
+              onChange={setSearch}
+              placeholder="Search suggestions by name, loader, category, source..."
+              activityLabel="mod suggestions"
+              activityContext={selectedInstance?.name}
+            />
+            <ModFilters
+              filters={filters}
+              onChange={setFilters}
+              categories={categories}
+              instanceId={instanceId}
+              onClear={clearSearchAndFilters}
+              showClear={hasActiveFilters || search.trim().length > 0}
+              showSideFilter={false}
+              showDeletionFilter={false}
+            />
+          </div>
         }
       />
 
-      <div
-        className={`grid gap-5 transition-[grid-template-columns] duration-300 ease-out ${
-          selectedSourceUrl && selectedSuggestion
-            ? "xl:grid-cols-[minmax(0,1fr)_460px]"
-            : "xl:grid-cols-[minmax(0,1fr)]"
-        }`}
-      >
         <div className="flex min-w-0 flex-col gap-4">
+          {reconcile.error && !reconcile.found && <p role="alert" className="text-sm text-[var(--color-destructive)]">Reconcile failed: {reconcile.error}</p>}
+          <ConfirmDialog
+            open={!!reconcile.found}
+            title={reconcile.found?.length ? `${reconcile.found.length} already installed` : "None installed"}
+            description=""
+            confirmLabel={reconcile.found?.length ? `Remove ${reconcile.found.length}` : "Remove"}
+            cancelLabel={reconcile.found?.length ? "Cancel" : "Close"}
+            confirmDisabled={!reconcile.found?.length || reconcile.running}
+            onConfirm={() => void removeReconciled()}
+            onOpenChange={(open) => { if (!open && !reconcile.running) setReconcile({ running: false, found: null, error: null }); }}
+          >
+            {!!reconcile.found?.length && <ul className="modly-modal-scrollbar max-h-72 divide-y divide-[var(--color-border)] overflow-y-auto rounded-md border border-[var(--color-border)] text-sm">
+              {reconcile.found.map((item) => <li key={item.suggestionId} className="flex items-center gap-3 px-3 py-2">
+                <span className="min-w-0 flex-1"><span className="block truncate font-medium">{item.suggestionName}</span><span className="block truncate text-xs text-[var(--color-muted-foreground)]">{item.modFileName}</span></span>
+                <span className="shrink-0 text-xs text-[var(--color-muted-foreground)]">{item.matchedBy}</span>
+              </li>)}
+            </ul>}
+            {reconcile.error && <p role="alert" className="text-sm text-[var(--color-destructive)]">{reconcile.error}</p>}
+          </ConfirmDialog>
           {matchedSuggestionCount > 0 && (
             <Card className="border-amber-500/40 bg-amber-500/5">
               <CardContent className="flex items-center justify-between gap-3 p-4">
@@ -506,64 +509,15 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
           <SuggestionTable
             suggestions={filteredSuggestions}
             suggestionMatches={suggestionMatches}
+            totalCount={suggestions.length}
+            onClearFilters={clearSearchAndFilters}
             loading={isLoading}
-            selectedId={selectedId}
             promotingId={null}
-            onSelect={setSelectedId}
-            onEdit={editSuggestion}
+            onEdit={setEditingSuggestion}
             onPromote={openInstallDialog}
             onDelete={confirmDeleteSuggestion}
           />
         </div>
-
-        {selectedSourceUrl && selectedSuggestion && (
-          <Card className="h-[calc(100vh-13rem)] min-h-[520px] overflow-hidden">
-            <CardContent className="flex h-full flex-col gap-4 p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm text-[var(--color-muted-foreground)]">Source preview</p>
-                  <h3 className="mt-1 text-lg font-semibold">{selectedSuggestion.metadata?.name}</h3>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Badge variant={preview?.platform === "modrinth" ? "default" : "secondary"}>
-                    {preview?.label ?? "Source link"}
-                  </Badge>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8"
-                    aria-label="Close preview"
-                    onClick={() => setSelectedId(null)}
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
-              <div className="min-h-0 flex-1 overflow-auto rounded-md border border-[var(--color-border)] bg-[var(--color-background)]">
-                {preview ? (
-                  <SourcePreviewContent
-                    preview={preview}
-                    project={previewProject}
-                    loading={previewProjectLoading}
-                    error={
-                      previewProjectError instanceof Error
-                        ? previewProjectError.message
-                        : null
-                    }
-                  />
-                ) : (
-                  <GenericSourcePreview url={selectedSourceUrl} />
-                )}
-              </div>
-              <Button variant="outline" onClick={() => openUrl(selectedSourceUrl)}>
-                <ExternalLink className="h-4 w-4" />
-                Open in browser
-              </Button>
-            </CardContent>
-          </Card>
-        )}
-      </div>
-
       <ConfirmDialog
         open={pendingDeleteSuggestion !== null}
         title="Delete suggestion"
@@ -577,10 +531,21 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
         }}
       />
 
+      <ModEditDialog
+        suggestion
+        mod={editingSuggestion}
+        mods={mods}
+        categories={categories}
+        open={editingSuggestion !== null}
+        onOpenChange={(open) => !open && setEditingSuggestion(null)}
+        saving={upsertSuggestion.isPending}
+        onSave={saveEditedSuggestion}
+      />
+
       <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>{draft.id ? "Edit suggestion" : "Add suggestion"}</DialogTitle>
+            <DialogTitle>Add suggestion</DialogTitle>
             <DialogDescription>
               Save a mod to check or download later.
             </DialogDescription>
@@ -637,42 +602,8 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
                     placeholder="Author name"
                   />
                 </Field>
-                <Field label="Version">
-                  <Input
-                    value={draft.version}
-                    onChange={(event) => setDraft((current) => ({ ...current, version: event.target.value }))}
-                    placeholder="e.g. 1.2.3"
-                  />
-                </Field>
-                <Field label="Side">
-                  <ThemedSelect
-                    className="w-full"
-                    value={draft.side}
-                    onValueChange={(value) => setDraft((current) => ({ ...current, side: value as ModSide }))}
-                    options={SIDES.map((value) => ({ value, label: value === "unknown" ? "Unknown" : value === "client" ? "Client" : value === "server" ? "Server" : "Both" }))}
-                  />
-                </Field>
               </div>
             )}
-            <Field label="Downloaded file (optional)">
-              <div className="flex gap-2">
-                <Input
-                  value={draft.filePath}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, filePath: event.target.value }))
-                  }
-                  placeholder="C:\\path\\to\\mod.jar"
-                />
-                <Button type="button" variant="outline" onClick={pickSuggestionFile}>
-                  <FolderOpen className="h-4 w-4" />
-                  Browse
-                </Button>
-              </div>
-              <p className="text-xs text-[var(--color-muted-foreground)]">
-                Attach a downloaded jar now if you want this suggestion ready to add into the
-                instance.
-              </p>
-            </Field>
             <div className="space-y-2">
               <Label>Categories</Label>
               {categories.length === 0 ? (
@@ -724,60 +655,26 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
       >
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle>Install suggestion</DialogTitle>
+            <DialogTitle>Install {installState.target?.metadata?.name ?? installState.target?.fileName ?? "suggestion"}</DialogTitle>
             <DialogDescription>
-              {installState.target
-                ? `Choose a compatible file for ${installState.target.metadata?.name ?? installState.target.fileName}.`
-                : "Choose a compatible file."}
+              {[installState.loader ? formatLoader(installState.loader) : null, installState.gameVersion || null].filter(Boolean).join(" ") || "Any loader and version"}
             </DialogDescription>
           </DialogHeader>
 
           <div className="grid gap-4 py-2">
-            <Field label="Loader">
-              <ThemedSelect
-                className="w-full"
-                value={installState.loader}
-                onValueChange={(value) =>
-                  setInstallState((current) => ({
-                    ...current,
-                    loader: value as ModLoaderKind | "",
-                  }))
-                }
-                options={[{ value: "", label: "Any loader" }, ...VERSION_LOADERS.filter(Boolean).map((value) => ({ value, label: formatLoader(value) }))]}
-              />
-            </Field>
-            <Field label="Minecraft version">
-              <div className="flex gap-2">
-                <Input
-                  value={installState.gameVersion}
-                  onChange={(event) =>
-                    setInstallState((current) => ({
-                      ...current,
-                      gameVersion: event.target.value,
-                    }))
-                  }
-                  placeholder="1.21.1"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={reloadInstallVersions}
-                  disabled={!installState.target || suggestionVersions.isPending}
-                >
-                  {suggestionVersions.isPending ? "Checking..." : "Check versions"}
-                </Button>
-              </div>
-            </Field>
-
             {installState.error && (
               <div className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm text-amber-100">
                 {installState.error}
               </div>
             )}
 
+            {suggestionVersions.isPending && (
+              <p className="flex items-center gap-2 text-sm text-[var(--color-muted-foreground)]"><Loader2 className="h-4 w-4 animate-spin" />Checking versions</p>
+            )}
+
             {installState.versionOptions.length > 0 && (
               <Field label="Available files">
-                <div className="max-h-64 space-y-2 overflow-auto rounded-md border border-[var(--color-border)] p-2">
+                <div className="modly-modal-scrollbar max-h-64 divide-y divide-[var(--color-border)] overflow-auto rounded-md border border-[var(--color-border)]">
                   {installState.versionOptions.map((option) => (
                     <button
                       key={option.versionId}
@@ -788,10 +685,11 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
                           selectedVersionId: option.versionId,
                         }))
                       }
-                      className={`w-full rounded-md border px-3 py-2 text-left transition ${
+                      aria-pressed={installState.selectedVersionId === option.versionId}
+                      className={`block w-full border-l-2 px-3 py-2 text-left transition ${
                         installState.selectedVersionId === option.versionId
-                          ? "border-[var(--color-primary)] bg-[var(--color-muted)]"
-                          : "border-[var(--color-border)] hover:bg-[var(--color-muted)]/60"
+                          ? "border-l-[var(--color-primary)] bg-[var(--color-muted)]"
+                          : "border-l-transparent hover:bg-[var(--color-muted)]/60"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-3">
@@ -835,7 +733,6 @@ export function ModSuggestionsPage({ embedded = false }: { embedded?: boolean } 
         </DialogContent>
       </Dialog>
 
-      {changeRequests.length > 0 && <ChangePlanDialog requests={changeRequests} instance={selectedInstance} onClose={() => setChangeRequests([])} onApplied={() => showToast("Suggestion installed.")} />}
 
       {toast && (
         <div className="pointer-events-none fixed right-5 top-5 z-50 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] px-4 py-3 text-sm text-[var(--color-foreground)] shadow-xl">
@@ -910,165 +807,23 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function GenericSourcePreview({ url }: { url: string }) {
-  return (
-    <div className="flex h-full flex-col justify-center gap-3 p-5 text-sm text-[var(--color-muted-foreground)]">
-      <p className="font-medium text-[var(--color-foreground)]">Source link available</p>
-      <p>This link is not a recognized Modrinth or CurseForge mod page, but you can still open it in your browser.</p>
-      <p className="break-all text-xs">{url}</p>
-    </div>
-  );
-}
-
-function SourcePreviewContent({
-  preview,
-  project,
-  loading,
-  error,
-}: {
-  preview: NonNullable<ReturnType<typeof parseModSourceUrl>>;
-  project: ModrinthProjectSummary | null;
-  loading: boolean;
-  error: string | null;
-}) {
-  if (preview.platform === "modrinth") {
-    return <ModrinthPreview project={project} loading={loading} error={error} />;
-  }
-
-  return (
-    <div className="flex h-full flex-col justify-center gap-3 p-5 text-sm text-[var(--color-muted-foreground)]">
-      <p className="font-medium text-[var(--color-foreground)]">
-        CurseForge does not allow embedded page previews here.
-      </p>
-      <p>
-        Use the browser button below to view the source page. The saved URL still works for
-        tracking and future download migration.
-      </p>
-    </div>
-  );
-}
-
-function ModrinthPreview({
-  project,
-  loading,
-  error,
-}: {
-  project: ModrinthProjectSummary | null;
-  loading: boolean;
-  error: string | null;
-}) {
-  if (loading) {
-    return (
-      <div aria-busy="true" aria-label="Loading Modrinth preview" className="space-y-5 p-5">
-        <div className="flex items-start gap-4"><Skeleton className="h-16 w-16 shrink-0" /><div className="flex-1 space-y-3"><Skeleton className="h-5 w-2/3" /><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-4/5" /></div></div>
-        <Skeleton className="h-24 w-full" />
-        <Skeleton className="h-4 w-full" />
-        <Skeleton className="h-4 w-11/12" />
-        <Skeleton className="h-4 w-4/5" />
-      </div>
-    );
-  }
-
-  if (!project) {
-    return (
-      <div className="flex h-full flex-col justify-center gap-3 p-5 text-sm text-[var(--color-muted-foreground)]">
-        <p className="font-medium text-[var(--color-foreground)]">Preview unavailable</p>
-        <p>{error ?? "The project data could not be loaded."}</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-5 p-5">
-      <div className="flex items-start gap-4">
-        {project.iconUrl && (
-          <img
-            src={project.iconUrl}
-            alt=""
-            className="h-16 w-16 shrink-0 rounded-lg border border-[var(--color-border)] object-cover"
-          />
-        )}
-        <div className="min-w-0">
-          <h4 className="text-lg font-semibold text-[var(--color-foreground)]">
-            {project.title}
-          </h4>
-          <p className="mt-1 text-sm leading-6 text-[var(--color-muted-foreground)]">
-            {project.description}
-          </p>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2 text-sm">
-        <Stat label="Downloads" value={formatCount(project.downloads)} />
-        <Stat label="Followers" value={formatCount(project.followers)} />
-      </div>
-
-      <PreviewBadgeGroup label="Loaders" values={project.loaders} />
-      <PreviewBadgeGroup label="Categories" values={project.categories} />
-      <PreviewBadgeGroup
-        label="Game versions"
-        values={project.gameVersions.slice(-8).reverse()}
-      />
-
-      {project.body && (
-        <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-3">
-          <p className="text-xs uppercase text-[var(--color-muted-foreground)]">Summary</p>
-          <p className="mt-2 max-h-48 overflow-hidden whitespace-pre-line text-sm leading-6 text-[var(--color-foreground)]">
-            {project.body.slice(0, 1200)}
-            {project.body.length > 1200 ? "..." : ""}
-          </p>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-3">
-      <p className="text-xs text-[var(--color-muted-foreground)]">{label}</p>
-      <p className="mt-1 font-semibold text-[var(--color-foreground)]">{value}</p>
-    </div>
-  );
-}
-
-function PreviewBadgeGroup({ label, values }: { label: string; values: string[] }) {
-  if (values.length === 0) return null;
-  return (
-    <div className="space-y-2">
-      <p className="text-xs uppercase text-[var(--color-muted-foreground)]">{label}</p>
-      <div className="flex flex-wrap gap-1.5">
-        {values.map((value) => (
-          <Badge key={value} variant="secondary" className="text-[10px]">
-            {value}
-          </Badge>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function formatCount(value?: number | null) {
-  return new Intl.NumberFormat(undefined, { notation: "compact" }).format(value ?? 0);
-}
-
 function SuggestionTable({
   suggestions,
   suggestionMatches,
+  totalCount,
+  onClearFilters,
   loading,
-  selectedId,
   promotingId,
-  onSelect,
   onEdit,
   onPromote,
   onDelete,
 }: {
   suggestions: ModSuggestion[];
   suggestionMatches: Map<string, ModFile>;
+  totalCount: number;
+  onClearFilters: () => void;
   loading: boolean;
-  selectedId: string | null;
   promotingId: string | null;
-  onSelect: (id: string) => void;
   onEdit: (suggestion: ModSuggestion) => void;
   onPromote: (suggestion: ModSuggestion) => void;
   onDelete: (suggestion: ModSuggestion) => void;
@@ -1079,10 +834,9 @@ function SuggestionTable({
 
   if (suggestions.length === 0) {
     return (
-      <div className="flex h-48 flex-col items-center justify-center gap-2 rounded-lg border border-[var(--color-border)] text-[var(--color-muted-foreground)]">
-        <Lightbulb className="h-5 w-5" />
-        <p>No mod suggestions yet</p>
-      </div>
+      totalCount > 0
+        ? <EmptyState framed icon={SearchX} title="No matches." action={<Button variant="outline" onClick={onClearFilters}>Clear filters</Button>} />
+        : <EmptyState framed icon={Lightbulb} title="No suggestions." />
     );
   }
 
@@ -1102,26 +856,19 @@ function SuggestionTable({
         </thead>
         <tbody>
           {suggestions.map((suggestion) => {
-            const source = parseModSourceUrl(suggestion.sourceUrl);
-            const selected = suggestion.id === selectedId;
+            const sourceUrl = normalizeSourceUrl(suggestion.sourceUrl);
             const matchedMod = suggestionMatches.get(suggestion.id) ?? null;
+            const name = suggestion.metadata?.name ?? suggestion.fileName;
+            const canInstall = !!suggestion.filePath || !!suggestion.sourceUrl;
+            const busy = promotingId === suggestion.id;
             return (
               <tr
                 key={suggestion.id}
-                className={`cursor-pointer border-b border-[var(--color-border)]/50 hover:bg-[var(--color-muted)]/50 ${
-                  matchedMod
-                    ? selected
-                      ? "bg-amber-500/15"
-                      : "bg-amber-500/5"
-                    : selected
-                      ? "bg-[var(--color-muted)]/70"
-                      : ""
-                }`}
-                onClick={() => onSelect(suggestion.id)}
+                className={`group border-b border-[var(--color-border)]/50 hover:bg-[var(--color-muted)]/50 ${matchedMod ? "bg-amber-500/5" : ""}`}
               >
                 <td className="px-4 py-3 font-medium">
                   <div className="flex flex-col gap-1">
-                    <span>{suggestion.metadata?.name ?? suggestion.fileName}</span>
+                    <span>{name}</span>
                     {matchedMod && (
                       <span className="text-xs text-amber-300">
                         Already installed as {matchedMod.metadata?.name ?? matchedMod.fileName}
@@ -1130,9 +877,7 @@ function SuggestionTable({
                   </div>
                 </td>
                 <td className="px-4 py-3">
-                  <Badge variant="outline">
-                    {formatLoader(suggestion.metadata?.loader ?? "unknown")}
-                  </Badge>
+                  {formatLoader(suggestion.metadata?.loader ?? "unknown")}
                 </td>
                 <td className="px-4 py-3">
                   <div className="flex flex-wrap gap-1">
@@ -1148,23 +893,32 @@ function SuggestionTable({
                   </div>
                 </td>
                 <td className="px-4 py-3">
-                  <div className="flex flex-wrap gap-1">
-                    {source ? <Badge>{source.label}</Badge> : <span>-</span>}
-                    {matchedMod && (
-                      <Badge variant="secondary" className="bg-amber-500/15 text-amber-200">
-                        Recommend delete
-                      </Badge>
-                    )}
-                  </div>
+                  {sourceUrl ? (
+                    <Tooltip content="Open mod page">
+                      <PlatformLinkButton url={sourceUrl} nativeTitle={false} />
+                    </Tooltip>
+                  ) : (
+                    <span className="text-[var(--color-muted-foreground)]">-</span>
+                  )}
                 </td>
-                <td className="px-5 py-3">
-                  <SuggestionActionsMenu
-                    suggestion={suggestion}
-                    busy={promotingId === suggestion.id}
-                    onEdit={onEdit}
-                    onPromote={onPromote}
-                    onDelete={onDelete}
-                  />
+                <td className="px-2 py-3">
+                  <div className="pointer-events-none whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+                    <Tooltip content="Install">
+                      <Button variant="ghost" size="icon" className="h-8 w-8 text-[var(--color-muted-foreground)] hover:bg-[var(--color-muted)] hover:text-[var(--color-foreground)]" disabled={!canInstall || busy} aria-label={`Install ${name}`} onClick={() => onPromote(suggestion)}>
+                        {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                      </Button>
+                    </Tooltip>
+                    <Tooltip content="Edit">
+                      <Button variant="ghost" size="icon" className="h-8 w-8 text-[var(--color-muted-foreground)] hover:bg-[var(--color-muted)] hover:text-[var(--color-foreground)]" aria-label={`Edit ${name}`} onClick={() => onEdit(suggestion)}>
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                    </Tooltip>
+                    <Tooltip content="Delete">
+                      <Button variant="ghost" size="icon" className="h-8 w-8 text-[var(--color-muted-foreground)] hover:bg-[var(--color-destructive)]/10 hover:text-[var(--color-destructive)]" aria-label={`Delete ${name}`} onClick={() => onDelete(suggestion)}>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </Tooltip>
+                  </div>
                 </td>
               </tr>
             );
@@ -1172,93 +926,6 @@ function SuggestionTable({
         </tbody>
       </table>
     </div>
-  );
-}
-
-function SuggestionActionsMenu({
-  suggestion,
-  busy,
-  onEdit,
-  onPromote,
-  onDelete,
-}: {
-  suggestion: ModSuggestion;
-  busy: boolean;
-  onEdit: (suggestion: ModSuggestion) => void;
-  onPromote: (suggestion: ModSuggestion) => void;
-  onDelete: (suggestion: ModSuggestion) => void;
-}) {
-  const canInstall = !!suggestion.filePath || !!suggestion.sourceUrl;
-
-  return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-8 w-8 text-[var(--color-muted-foreground)]"
-          aria-label={`Open actions for ${suggestion.metadata?.name ?? suggestion.fileName}`}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <Ellipsis className="h-4 w-4" />
-        </Button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          align="end"
-          sideOffset={6}
-          className="modly-dropdown-motion z-50 min-w-40 rounded-md border border-[var(--color-border)] bg-[var(--color-card)] p-1 shadow-lg"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <ActionMenuItem
-            disabled={!canInstall || busy}
-            onSelect={() => onPromote(suggestion)}
-            icon={<Plus className="h-4 w-4" />}
-            label={busy ? "Installing..." : "Install"}
-          />
-          <ActionMenuItem
-            onSelect={() => onEdit(suggestion)}
-            icon={<Pencil className="h-4 w-4" />}
-            label="Edit"
-          />
-          <ActionMenuItem
-            onSelect={() => onDelete(suggestion)}
-            icon={<Trash2 className="h-4 w-4" />}
-            label="Delete"
-            destructive
-          />
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
-  );
-}
-
-function ActionMenuItem({
-  disabled = false,
-  destructive = false,
-  onSelect,
-  icon,
-  label,
-}: {
-  disabled?: boolean;
-  destructive?: boolean;
-  onSelect: () => void;
-  icon: React.ReactNode;
-  label: string;
-}) {
-  return (
-    <DropdownMenu.Item
-      disabled={disabled}
-      onSelect={onSelect}
-      className={`flex cursor-default items-center gap-2 rounded px-3 py-2 text-sm outline-none transition ${
-        destructive
-          ? "text-[var(--color-destructive)] focus:bg-[var(--color-destructive)]/10"
-          : "text-[var(--color-foreground)] focus:bg-[var(--color-muted)]"
-      } data-[disabled]:pointer-events-none data-[disabled]:opacity-50`}
-    >
-      {icon}
-      <span>{label}</span>
-    </DropdownMenu.Item>
   );
 }
 

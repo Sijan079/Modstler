@@ -155,8 +155,8 @@ function StartupSplash() {
         <img src="/app-icon.png" alt="" />
       </div>
       <div className="splash-copy">
-        <h1>Modly</h1>
-        <p>Loading local library</p>
+        <h1>Modstler</h1>
+        <p>Keeps your pack stable</p>
       </div>
       <div className="splash-progress" aria-hidden="true">
         <span />

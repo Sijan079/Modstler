@@ -113,22 +113,77 @@ pub fn filter_mods_for_export<'a>(
         .collect()
 }
 
+/// Reports `(files written, total files, current file name)` while a ZIP is written.
+pub type ZipProgressFn<'a> = &'a mut dyn FnMut(u64, u64, &str);
+
+struct ZipProgress<'a> {
+    done: u64,
+    total: u64,
+    report: ZipProgressFn<'a>,
+}
+
+impl ZipProgress<'_> {
+    fn start(&mut self) {
+        (self.report)(0, self.total, "");
+    }
+
+    fn step(&mut self, file_path: &Path) {
+        self.done += 1;
+        let name = file_path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+        (self.report)(self.done, self.total, &name);
+    }
+}
+
+fn count_files(path: &Path) -> u64 {
+    WalkDir::new(path)
+        .into_iter()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().is_file())
+        .count() as u64
+}
+
+fn existing_files(paths: &[PathBuf]) -> u64 {
+    paths.iter().filter(|path| path.is_file()).count() as u64
+}
+
 pub fn create_instance_export_zip(
     instance: &Instance,
     output_path: &Path,
     enabled_mod_paths: &[PathBuf],
     export_options: &InstanceExportOptions,
     manifest: &InstanceExportManifest,
+    report: ZipProgressFn,
 ) -> Result<()> {
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
 
+    let mods_dir = Path::new(&instance.game_dir).join("mods");
+    let config_path = instance.resolved_config_path();
+    let resource_packs_path = instance.resolved_pack_path(PackType::ResourcePack);
+    let shader_packs_path = instance.resolved_pack_path(PackType::ShaderPack);
+    let datapacks_path = instance.resolved_pack_path(PackType::Datapack);
+    let mut total = 0;
+    for (included, path) in [
+        (export_options.include_configs, &config_path),
+        (export_options.include_resource_packs, &resource_packs_path),
+        (export_options.include_shader_packs, &shader_packs_path),
+        (export_options.include_datapacks, &datapacks_path),
+    ] {
+        if included && path.exists() {
+            total += count_files(path);
+        }
+    }
+    if export_options.include_mods && mods_dir.exists() {
+        total += existing_files(enabled_mod_paths);
+    }
+    let mut progress = ZipProgress { done: 0, total, report };
+    progress.start();
+
     let file = File::create(output_path)?;
     let mut zip = ZipWriter::new(file);
     let zip_options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-    let mods_dir = Path::new(&instance.game_dir).join("mods");
     let mut summary = InstanceExportSummary {
         mod_count: 0,
         config_file_count: 0,
@@ -137,36 +192,24 @@ pub fn create_instance_export_zip(
         datapack_count: 0,
     };
 
-    if export_options.include_configs {
-        let config_path = instance.resolved_config_path();
-        if config_path.exists() {
-            summary.config_file_count =
-                add_path_to_zip(&mut zip, &config_path, "config", zip_options)?;
-        }
+    if export_options.include_configs && config_path.exists() {
+        summary.config_file_count =
+            add_path_to_zip(&mut zip, &config_path, "config", zip_options, &mut progress)?;
     }
 
-    if export_options.include_resource_packs {
-        let resource_packs_path = instance.resolved_pack_path(PackType::ResourcePack);
-        if resource_packs_path.exists() {
-            summary.resource_pack_count =
-                add_path_to_zip(&mut zip, &resource_packs_path, "resourcepacks", zip_options)?;
-        }
+    if export_options.include_resource_packs && resource_packs_path.exists() {
+        summary.resource_pack_count =
+            add_path_to_zip(&mut zip, &resource_packs_path, "resourcepacks", zip_options, &mut progress)?;
     }
 
-    if export_options.include_shader_packs {
-        let shader_packs_path = instance.resolved_pack_path(PackType::ShaderPack);
-        if shader_packs_path.exists() {
-            summary.shader_pack_count =
-                add_path_to_zip(&mut zip, &shader_packs_path, "shaderpacks", zip_options)?;
-        }
+    if export_options.include_shader_packs && shader_packs_path.exists() {
+        summary.shader_pack_count =
+            add_path_to_zip(&mut zip, &shader_packs_path, "shaderpacks", zip_options, &mut progress)?;
     }
 
-    if export_options.include_datapacks {
-        let datapacks_path = instance.resolved_pack_path(PackType::Datapack);
-        if datapacks_path.exists() {
-            summary.datapack_count =
-                add_path_to_zip(&mut zip, &datapacks_path, "datapacks", zip_options)?;
-        }
+    if export_options.include_datapacks && datapacks_path.exists() {
+        summary.datapack_count =
+            add_path_to_zip(&mut zip, &datapacks_path, "datapacks", zip_options, &mut progress)?;
     }
 
     if export_options.include_mods && mods_dir.exists() {
@@ -175,6 +218,7 @@ pub fn create_instance_export_zip(
             if mod_path.exists() && mod_path.is_file() {
                 add_file_to_zip(&mut zip, mod_path, &mods_dir, "mods", zip_options)?;
                 summary.mod_count += 1;
+                progress.step(mod_path);
             }
         }
     }
@@ -191,10 +235,13 @@ pub fn create_mods_only_export_zip(
     output_path: &Path,
     mods_dir: &Path,
     mod_paths: &[PathBuf],
+    report: ZipProgressFn,
 ) -> Result<()> {
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
+    let mut progress = ZipProgress { done: 0, total: existing_files(mod_paths), report };
+    progress.start();
 
     let file = File::create(output_path)?;
     let mut zip = ZipWriter::new(file);
@@ -204,6 +251,7 @@ pub fn create_mods_only_export_zip(
     for mod_path in mod_paths {
         if mod_path.exists() && mod_path.is_file() {
             add_file_to_zip(&mut zip, mod_path, mods_dir, "mods", zip_options)?;
+            progress.step(mod_path);
         }
     }
 
@@ -249,6 +297,7 @@ fn add_path_to_zip(
     path: &Path,
     archive_root: &str,
     options: SimpleFileOptions,
+    progress: &mut ZipProgress,
 ) -> Result<usize> {
     let mut file_count = 0;
     for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
@@ -266,6 +315,7 @@ fn add_path_to_zip(
         } else if entry_path.is_file() {
             add_file_to_zip(zip, entry_path, path, archive_root, options)?;
             file_count += 1;
+            progress.step(entry_path);
         }
     }
 
@@ -625,16 +675,24 @@ mod tests {
         };
         let manifest = sample_manifest(&instance, &options);
 
+        let mut reports = Vec::new();
         create_instance_export_zip(
             &instance,
             &archive_path,
             &[Path::new(&instance.game_dir).join("mods/enabled-a.jar")],
             &options,
             &manifest,
+            &mut |done, total, _| reports.push((done, total)),
         )
         .expect("export should succeed");
 
         let entries = read_archive_entries(&archive_path);
+        let file_entries = entries
+            .iter()
+            .filter(|entry| !entry.ends_with('/') && entry.as_str() != "modly-instance.json")
+            .count() as u64;
+        assert_eq!(reports.first(), Some(&(0, file_entries)));
+        assert_eq!(reports.last(), Some(&(file_entries, file_entries)));
         assert!(entries.contains(&"mods/".to_string()));
         assert!(entries.contains(&"mods/enabled-a.jar".to_string()));
         assert!(entries.contains(&"config/options.txt".to_string()));
@@ -679,6 +737,7 @@ mod tests {
             &[Path::new(&instance.game_dir).join("mods/enabled-a.jar")],
             &options,
             &manifest,
+            &mut |_, _, _| {},
         )
         .expect("export should succeed");
 
@@ -710,7 +769,7 @@ mod tests {
         };
         let manifest = sample_manifest(&instance, &options);
 
-        create_instance_export_zip(&instance, &archive_path, &[], &options, &manifest)
+        create_instance_export_zip(&instance, &archive_path, &[], &options, &manifest, &mut |_, _, _| {})
             .expect("pack export should succeed");
 
         let entries = read_archive_entries(&archive_path);
@@ -736,7 +795,7 @@ mod tests {
         };
         let manifest = sample_manifest(&instance, &options);
 
-        create_instance_export_zip(&instance, &archive_path, &[], &options, &manifest)
+        create_instance_export_zip(&instance, &archive_path, &[], &options, &manifest, &mut |_, _, _| {})
             .expect("export should succeed");
 
         let entries = read_archive_entries(&archive_path);
@@ -759,6 +818,7 @@ mod tests {
                 mods_dir.join("enabled-a.jar"),
                 mods_dir.join("disabled-b.jar.disabled"),
             ],
+            &mut |_, _, _| {},
         )
         .expect("mods-only export should succeed");
 

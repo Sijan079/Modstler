@@ -1,10 +1,11 @@
 import { AlertTriangle, Archive, CheckCircle2, ChevronDown, X } from "lucide-react";
 import { useToastExit } from "@/hooks/useToastExit";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { useExportZipJob } from "@/store/export-zip-job";
 
 export function ExportZipToast() {
-  const { kind, status, visible, minimized, instanceName, fileName, error, dismiss, toggleMinimized } = useExportZipJob();
+  const { kind, status, visible, minimized, instanceName, fileName, currentFile, processed, total, error, dismiss, toggleMinimized } = useExportZipJob();
 
   const { closing, close } = useToastExit(status, visible, dismiss);
 
@@ -26,7 +27,8 @@ export function ExportZipToast() {
         <div className="min-w-0 flex-1">
           <p className="font-semibold">{label}{status === "success" ? " complete" : status === "error" ? " failed" : ""}</p>
           <p className="truncate text-sm text-[var(--color-muted-foreground)]">{instanceName}</p>
-          {running && <p className="mt-1 truncate text-sm">Creating {fileName}</p>}
+          {running && <p className="mt-1 truncate text-sm">{currentFile ? `Adding ${currentFile}` : `Creating ${fileName}`}</p>}
+          {running && <div className="mt-2"><div className="mb-1 text-xs text-[var(--color-muted-foreground)]">{total ? `${processed}/${total} files` : "Preparing"}</div><Progress value={total ? processed / total * 100 : 0} className={total ? "" : "animate-pulse"} aria-label={`${label} progress`} /></div>}
           {status === "error" && <p className="mt-1 break-words text-sm text-[var(--color-destructive)]">{error}</p>}
         </div>
         <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" onClick={running ? toggleMinimized : close} aria-label={running ? `Minimize ${label.toLowerCase()}` : `Dismiss ${label.toLowerCase()} notification`}>

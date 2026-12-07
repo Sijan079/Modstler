@@ -127,19 +127,21 @@ export function CategoryManager({
 
   return (
     <Card>
-      <CardHeader className={`transition-[padding] duration-200 motion-reduce:transition-none ${expanded ? "pb-3" : "p-4"}`}>
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-base">
-            <button type="button" className="flex min-h-8 items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
-              {(expanded || categories.length > 0) && <Tag aria-hidden="true" className="h-4 w-4 shrink-0" />}
-              <span>Instance Categories</span>
-            </button>
-          </CardTitle>
-          <Tooltip content="Tags are unique per instance. Assign them when editing a mod.">
-            <button type="button" aria-label="Tags are unique per instance. Assign them when editing a mod." className="rounded text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"><Info aria-hidden="true" className="h-4 w-4" /></button>
-          </Tooltip>
-          {!expanded && categories.map((category) => <button key={category.id} type="button" aria-label={`Change color for ${category.name}`} onClick={() => openColorDialog(category)} className="rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" style={categoryPillStyle(category)}>{category.name}</button>)}
-          <button type="button" aria-label={expanded ? "Collapse instance categories" : "Expand instance categories"} aria-expanded={expanded} className="ml-auto rounded text-[var(--color-muted-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" onClick={() => setExpanded((current) => !current)}><ChevronDown aria-hidden="true" className={`h-4 w-4 transition-transform motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`} /></button>
+      <CardHeader className={`transition-[padding] duration-200 motion-reduce:transition-none ${expanded ? "pb-3" : "border-b-0 p-4"}`}>
+        <div className="flex w-full items-start gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <CardTitle className="text-base">
+              <button type="button" className="flex min-h-8 items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
+                {(expanded || categories.length > 0) && <Tag aria-hidden="true" className="h-4 w-4 shrink-0" />}
+                <span>Instance Categories</span>
+              </button>
+            </CardTitle>
+            <Tooltip content="Tags are unique per instance. Assign them when editing a mod.">
+              <button type="button" aria-label="Tags are unique per instance. Assign them when editing a mod." className="rounded text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]"><Info aria-hidden="true" className="h-4 w-4" /></button>
+            </Tooltip>
+            {!expanded && categories.map((category) => <button key={category.id} type="button" aria-label={`Change color for ${category.name}`} onClick={() => openColorDialog(category)} className="rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" style={categoryPillStyle(category)}>{category.name}</button>)}
+          </div>
+          <button type="button" aria-label={expanded ? "Collapse instance categories" : "Expand instance categories"} aria-expanded={expanded} className="flex h-8 shrink-0 items-center rounded text-[var(--color-muted-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]" onClick={() => setExpanded((current) => !current)}><ChevronDown aria-hidden="true" className={`h-4 w-4 transition-transform motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`} /></button>
         </div>
       </CardHeader>
       <div className={`grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none ${expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`} aria-hidden={!expanded} inert={!expanded}>

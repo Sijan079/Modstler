@@ -21,7 +21,7 @@ use crate::models::mod_metadata::{
     UpdateModMetadataInput, UpdateModRelationshipInput, UpsertModSuggestionInput,
 };
 use crate::models::pack_item::{PackItem, PackItemMetadata, PackType, UpdatePackItemMetadataInput};
-use crate::models::pack_truth::SavedPackHealthCheck;
+use crate::models::pack_truth::{SavedHealthyState, SavedPackHealthCheck};
 use crate::models::scout::{ScoutAnalysis, ScoutPackProfile, ScoutRecommendationDecision, ScoutTarget};
 use crate::models::settings::AppSettings;
 use crate::models::updates::{SavedUpdateCheck, UpdateRow};
@@ -100,6 +100,12 @@ CREATE TABLE IF NOT EXISTS mod_category_tags (
     PRIMARY KEY (mod_id, category_id)
 );
 
+-- Mods Gemini has already been asked to categorize, so later scans don't ask again.
+CREATE TABLE IF NOT EXISTS mod_categorize_attempts (
+    mod_id TEXT PRIMARY KEY NOT NULL REFERENCES mods(id) ON DELETE CASCADE,
+    attempted_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS mod_suggestion_category_tags (
     suggestion_id TEXT NOT NULL REFERENCES mod_suggestions(id) ON DELETE CASCADE,
     category_id TEXT NOT NULL REFERENCES instance_categories(id) ON DELETE CASCADE,
@@ -159,6 +165,12 @@ CREATE TABLE IF NOT EXISTS pack_health_checks (
     result_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pack_healthy_states (
+    instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+    saved_at TEXT NOT NULL,
+    mods_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS config_mod_ids (
     instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
     mod_id TEXT NOT NULL,
@@ -203,6 +215,16 @@ CREATE TABLE IF NOT EXISTS scout_recommendation_decisions (
     target_id TEXT NOT NULL REFERENCES scout_targets(id) ON DELETE CASCADE,
     project_id TEXT NOT NULL,
     decision TEXT NOT NULL CHECK(decision = 'rejected'),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (target_id, project_id)
+);
+
+CREATE TABLE IF NOT EXISTS scout_recommendation_feedback (
+    target_id TEXT NOT NULL REFERENCES scout_targets(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK(decision IN ('liked', 'installed', 'disliked', 'seen')),
+    title TEXT NOT NULL DEFAULT '',
+    categories_json TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL,
     PRIMARY KEY (target_id, project_id)
 );
@@ -252,6 +274,27 @@ fn remove_legacy_launcher_data(conn: &mut Connection) -> Result<()> {
         "DROP TABLE IF EXISTS launch_configs;
          DELETE FROM settings WHERE key IN ('default_java_path', 'default_max_memory_mb');",
     )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Earlier versions hid every skipped recommendation for good. They now count as "seen", which only
+/// moves them down the list. Runs once, so later changes to that feedback are never undone.
+fn migrate_scout_rejections(conn: &mut Connection) -> Result<()> {
+    let transaction = conn.transaction()?;
+    let migrated: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'scout_feedback_v1')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !migrated {
+        transaction.execute(
+            "INSERT OR IGNORE INTO scout_recommendation_feedback (target_id, project_id, decision, updated_at)
+             SELECT target_id, project_id, 'seen', updated_at FROM scout_recommendation_decisions",
+            [],
+        )?;
+        transaction.execute("INSERT INTO settings (key, value) VALUES ('scout_feedback_v1', 'true')", [])?;
+    }
     transaction.commit()?;
     Ok(())
 }
@@ -355,6 +398,7 @@ impl Database {
         conn.execute_batch(SCHEMA)?;
         backfill_config_mod_ids(&conn)?;
         remove_legacy_launcher_data(&mut conn)?;
+        migrate_scout_rejections(&mut conn)?;
         ensure_column(&conn, "instances", "resource_packs_path", "TEXT")?;
         ensure_column(&conn, "instances", "shader_packs_path", "TEXT")?;
         ensure_column(&conn, "instances", "data_packs_path", "TEXT")?;
@@ -543,14 +587,16 @@ impl Database {
     ) -> Result<Vec<ScoutRecommendationDecision>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut statement = conn.prepare(
-            "SELECT target_id, project_id, decision, updated_at FROM scout_recommendation_decisions WHERE target_id = ?1 ORDER BY updated_at DESC"
+            "SELECT target_id, project_id, decision, title, categories_json, updated_at FROM scout_recommendation_feedback WHERE target_id = ?1 ORDER BY updated_at DESC"
         )?;
         let rows = statement.query_map(params![target_id], |row| {
             Ok(ScoutRecommendationDecision {
                 target_id: row.get(0)?,
                 project_id: row.get(1)?,
                 decision: row.get(2)?,
-                updated_at: row.get(3)?,
+                title: row.get(3)?,
+                categories: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
+                updated_at: row.get(5)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -561,19 +607,34 @@ impl Database {
         target_id: &str,
         project_id: &str,
         decision: &str,
+        title: &str,
+        categories: &[String],
     ) -> Result<()> {
-        if project_id.trim().is_empty() || !matches!(decision, "rejected" | "clear") {
+        if project_id.trim().is_empty() || !matches!(decision, "liked" | "installed" | "disliked" | "seen" | "clear") {
             anyhow::bail!("Invalid recommendation decision");
         }
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        if decision == "clear" {
-            conn.execute("DELETE FROM scout_recommendation_decisions WHERE target_id = ?1 AND project_id = ?2", params![target_id, project_id])?;
-        } else {
-            conn.execute(
-                "INSERT INTO scout_recommendation_decisions (target_id, project_id, decision, updated_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(target_id, project_id) DO UPDATE SET decision = excluded.decision, updated_at = excluded.updated_at",
-                params![target_id, project_id, decision, chrono::Utc::now().to_rfc3339()],
-            )?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let categories = serde_json::to_string(categories)?;
+        match decision {
+            "clear" => {
+                conn.execute("DELETE FROM scout_recommendation_feedback WHERE target_id = ?1 AND project_id = ?2", params![target_id, project_id])?;
+            }
+            // Skipping a mod never replaces a like or dislike.
+            "seen" => {
+                conn.execute(
+                    "INSERT OR IGNORE INTO scout_recommendation_feedback (target_id, project_id, decision, title, categories_json, updated_at) VALUES (?1, ?2, 'seen', ?3, ?4, ?5)",
+                    params![target_id, project_id, title, categories, now],
+                )?;
+            }
+            _ => {
+                conn.execute(
+                    "INSERT INTO scout_recommendation_feedback (target_id, project_id, decision, title, categories_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(target_id, project_id) DO UPDATE SET decision = excluded.decision, title = excluded.title,
+                       categories_json = excluded.categories_json, updated_at = excluded.updated_at",
+                    params![target_id, project_id, decision, title, categories, now],
+                )?;
+            }
         }
         Ok(())
     }
@@ -616,6 +677,8 @@ impl Database {
                 "modrinth_enabled" => settings.modrinth_enabled = value == "true",
                 "curseforge_enabled" => settings.curseforge_enabled = value == "true",
                 "launch_window_mode" => settings.launch_window_mode = value,
+                "ai_pack_profiles" => settings.ai_pack_profiles = value == "true",
+                "ai_auto_categorize" => settings.ai_auto_categorize = value == "true",
                 _ => {}
             }
         }
@@ -673,6 +736,8 @@ impl Database {
                 settings.curseforge_enabled.to_string(),
             ),
             ("launch_window_mode", settings.launch_window_mode.clone()),
+            ("ai_pack_profiles", settings.ai_pack_profiles.to_string()),
+            ("ai_auto_categorize", settings.ai_auto_categorize.to_string()),
         ];
         for (key, value) in pairs {
             conn.execute(
@@ -1109,8 +1174,15 @@ impl Database {
         })
     }
 
+    #[cfg(test)]
     pub fn upsert_mod(&self, mod_file: &ModFile) -> Result<()> {
+        self.upsert_mod_because(mod_file, "a mod save")
+    }
+
+    /// `cause` names what is saving the record, for the lost-link log.
+    pub fn upsert_mod_because(&self, mod_file: &ModFile, cause: &str) -> Result<()> {
         let existing = self.get_mod_by_path(&mod_file.instance_id, &mod_file.file_path)?;
+        let before = existing.clone();
         let now = chrono::Utc::now().to_rfc3339();
         let (id, installed_at, source_url, metadata) = if let Some(existing) = existing {
             let keep_metadata = existing
@@ -1169,7 +1241,38 @@ impl Database {
                 metadata_json
             ],
         )?;
+        drop(conn);
+        if let Some(before) = &before {
+            self.log_lost_links(before, source_url.as_deref(), metadata.as_ref().and_then(|m| m.modrinth_url.as_deref()), cause);
+        }
         Ok(())
+    }
+
+    /// Logs a warning when a write leaves a mod without a link it had, naming what removed it.
+    /// Call only after the connection lock is released.
+    fn log_lost_links(&self, before: &ModFile, after_source: Option<&str>, after_modrinth: Option<&str>, cause: &str) {
+        let present = |url: Option<&str>| url.is_some_and(|url| !url.trim().is_empty());
+        let mut lost = Vec::new();
+        if let Some(url) = before.source_url.as_deref().filter(|url| !url.trim().is_empty()) {
+            if !present(after_source) {
+                lost.push(format!("source link ({url})"));
+            }
+        }
+        if let Some(url) = before.metadata.as_ref().and_then(|m| m.modrinth_url.as_deref()).filter(|url| !url.trim().is_empty()) {
+            if !present(after_modrinth) {
+                lost.push(format!("Modrinth link ({url})"));
+            }
+        }
+        if lost.is_empty() {
+            return;
+        }
+        let name = before.metadata.as_ref().map(|m| m.name.as_str()).filter(|name| !name.trim().is_empty()).unwrap_or(&before.file_name);
+        let instance = self.get_instance(&before.instance_id).ok().flatten().map(|instance| instance.name);
+        let _ = self.append_log(
+            "warning",
+            &format!("{name} ({}) lost its {} during {cause}", before.file_name, lost.join(" and ")),
+            instance.as_deref(),
+        );
     }
 
     pub fn update_mod_relationship_metadata(
@@ -1227,6 +1330,7 @@ impl Database {
             params![source_url, metadata_json, input.mod_id],
         )?;
         drop(conn);
+        self.log_lost_links(&existing, source_url.as_deref(), metadata.modrinth_url.as_deref(), "a metadata edit");
 
         self.set_mod_categories(&input.mod_id, &input.category_ids)?;
         self.replace_mod_relationships(&input.mod_id, &input.related_mods)?;
@@ -1592,6 +1696,28 @@ impl Database {
             )?;
         }
         Ok(())
+    }
+
+    pub fn mark_categorize_attempted(&self, mod_ids: &[String]) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        for mod_id in mod_ids {
+            conn.execute(
+                "INSERT OR REPLACE INTO mod_categorize_attempts (mod_id, attempted_at) VALUES (?1, ?2)",
+                params![mod_id, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_categorize_attempted(&self, instance_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(
+            "SELECT attempts.mod_id FROM mod_categorize_attempts attempts
+             JOIN mods ON mods.id = attempts.mod_id WHERE mods.instance_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![instance_id], |row| row.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn list_mod_suggestions(&self, instance_id: &str) -> Result<Vec<ModSuggestion>> {
@@ -2066,6 +2192,30 @@ impl Database {
         Ok(SavedPackHealthCheck { instance_id: instance_id.to_string(), checked_at, result: result.clone() })
     }
 
+    /// Records the pack's mods as the last state with no health errors (replaces the previous one).
+    pub fn save_healthy_state(&self, instance_id: &str, mods: &Value) -> Result<SavedHealthyState> {
+        let saved_at = chrono::Utc::now().to_rfc3339();
+        let mods_json = serde_json::to_string(mods)?;
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO pack_healthy_states (instance_id, saved_at, mods_json)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(instance_id) DO UPDATE SET
+               saved_at = excluded.saved_at,
+               mods_json = excluded.mods_json",
+            params![instance_id, saved_at, mods_json],
+        )?;
+        Ok(SavedHealthyState { instance_id: instance_id.to_string(), saved_at, mods: mods.clone() })
+    }
+
+    pub fn get_healthy_state(&self, instance_id: &str) -> Result<Option<SavedHealthyState>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare("SELECT instance_id, saved_at, mods_json FROM pack_healthy_states WHERE instance_id = ?1")?;
+        let mut rows = stmt.query_map(params![instance_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+        let Some((instance_id, saved_at, mods_json)) = rows.next().transpose()? else { return Ok(None); };
+        Ok(Some(SavedHealthyState { instance_id, saved_at, mods: serde_json::from_str(&mods_json)? }))
+    }
+
     pub fn get_pack_health_check(&self, instance_id: &str) -> Result<Option<SavedPackHealthCheck>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("SELECT instance_id, checked_at, result_json FROM pack_health_checks WHERE instance_id = ?1")?;
@@ -2211,6 +2361,10 @@ impl Database {
             }
         }
         tx.commit()?;
+        drop(conn);
+        if let (Some(old), Some(new)) = (old, new) {
+            self.log_lost_links(old, new.source_url.as_deref(), new.metadata.as_ref().and_then(|m| m.modrinth_url.as_deref()), "an update");
+        }
         Ok(())
     }
 
@@ -2333,6 +2487,10 @@ impl Database {
             }
         }
         tx.commit()?;
+        drop(conn);
+        if let (Some(old), Some(new)) = (&backup.old_mod, &backup.new_mod) {
+            self.log_lost_links(new, old.source_url.as_deref(), old.metadata.as_ref().and_then(|m| m.modrinth_url.as_deref()), "an undo");
+        }
         Ok(restored_edges)
     }
 
@@ -2804,6 +2962,78 @@ mod tests {
         assert_eq!(saved.result, result);
         assert_eq!(saved.instance_id, instance.id);
         assert!(!saved.checked_at.is_empty());
+    }
+
+    #[test]
+    fn healthy_state_is_replaced_and_survives_reopen() {
+        let dir = std::env::temp_dir().join(format!("modly-healthy-state-{}", Uuid::new_v4()));
+        let db = Database::new(dir.clone()).unwrap();
+        let instance = db
+            .create_instance(CreateInstanceInput {
+                name: "Healthy state".into(),
+                game_dir: dir.join("game").to_string_lossy().to_string(),
+                loader: LoaderType::Fabric,
+                mc_version: None,
+            })
+            .unwrap();
+        assert!(db.get_healthy_state(&instance.id).unwrap().is_none());
+        db.save_healthy_state(&instance.id, &serde_json::json!([{"modId": "old"}])).unwrap();
+        let latest = serde_json::json!([{"modId": "sodium", "version": "0.8.13"}]);
+        db.save_healthy_state(&instance.id, &latest).unwrap();
+        drop(db);
+
+        let saved = Database::new(dir).unwrap().get_healthy_state(&instance.id).unwrap().unwrap();
+        assert_eq!(saved.mods, latest);
+        assert!(!saved.saved_at.is_empty());
+    }
+
+    #[test]
+    fn a_write_that_drops_a_link_logs_what_removed_it() {
+        let db = test_db();
+        let instance = db
+            .create_instance(CreateInstanceInput {
+                name: "Linked pack".into(),
+                game_dir: "C:/linked-pack".into(),
+                loader: LoaderType::Fabric,
+                mc_version: None,
+            })
+            .unwrap();
+        let metadata = |url: Option<&str>| ModMetadata {
+            name: "Sodium".into(),
+            version: "0.8.13".into(),
+            authors: vec![],
+            modrinth_url: url.map(Into::into),
+            dependencies: vec![],
+            loader: crate::models::mod_metadata::LoaderKind::Fabric,
+            side: ModSide::Both,
+            mod_id: Some("sodium".into()),
+            provided_mod_ids: vec![],
+            installed_modrinth_version_id: None,
+            customized: false,
+            name_is_fallback: false,
+        };
+        let mod_file = |url: Option<&str>| ModFile {
+            id: "sodium".into(),
+            instance_id: instance.id.clone(),
+            file_name: "sodium.jar".into(),
+            file_path: "C:/linked-pack/mods/sodium.jar".into(),
+            installed_at: "now".into(),
+            enabled: true,
+            to_be_deleted: false,
+            hash_sha256: None,
+            source_url: None,
+            metadata: Some(metadata(url)),
+            categories: vec![],
+            related_mods: vec![],
+        };
+        let warnings = |db: &Database| db.list_logs(50).unwrap().into_iter().filter(|log| log.1 == "warning").map(|log| log.2).collect::<Vec<_>>();
+
+        db.upsert_mod(&mod_file(Some("https://modrinth.com/project/AANobbMI"))).unwrap();
+        db.upsert_mod_because(&mod_file(Some("https://modrinth.com/project/AANobbMI")), "a mod scan").unwrap();
+        assert!(warnings(&db).is_empty());
+
+        db.upsert_mod_because(&mod_file(None), "a mod scan").unwrap();
+        assert_eq!(warnings(&db), vec!["Sodium (sodium.jar) lost its Modrinth link (https://modrinth.com/project/AANobbMI) during a mod scan".to_string()]);
     }
 
     #[test]
@@ -3861,39 +4091,42 @@ mod tests {
     }
 
     #[test]
-    fn scout_rejections_are_scoped_to_project_and_target() {
+    fn scout_feedback_is_scoped_and_skips_never_replace_a_like() {
         let db = test_db();
-        let first = db
-            .upsert_scout_target("first".into(), "first/mods".into(), None)
-            .unwrap();
-        let second = db
-            .upsert_scout_target("second".into(), "second/mods".into(), None)
-            .unwrap();
-        db.set_scout_recommendation_decision(&first.id, "project-a", "rejected")
-            .unwrap();
-        assert_eq!(
-            db.list_scout_recommendation_decisions(&first.id)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert!(db
-            .list_scout_recommendation_decisions(&second.id)
-            .unwrap()
-            .is_empty());
-        db.set_scout_recommendation_decision(&first.id, "project-b", "rejected")
-            .unwrap();
-        assert_eq!(
-            db.list_scout_recommendation_decisions(&first.id)
-                .unwrap()
-                .len(),
-            2
-        );
-        db.set_scout_recommendation_decision(&first.id, "project-a", "clear")
-            .unwrap();
+        let first = db.upsert_scout_target("first".into(), "first/mods".into(), None).unwrap();
+        let second = db.upsert_scout_target("second".into(), "second/mods".into(), None).unwrap();
+        let mobs = vec!["mobs".to_string()];
+        db.set_scout_recommendation_decision(&first.id, "project-a", "liked", "A", &mobs).unwrap();
+        db.set_scout_recommendation_decision(&first.id, "project-a", "seen", "", &[]).unwrap();
+        db.set_scout_recommendation_decision(&first.id, "project-b", "seen", "", &[]).unwrap();
+        assert!(db.list_scout_recommendation_decisions(&second.id).unwrap().is_empty());
+        let feedback = db.list_scout_recommendation_decisions(&first.id).unwrap();
+        let a = feedback.iter().find(|item| item.project_id == "project-a").unwrap();
+        assert_eq!((a.decision.as_str(), a.title.as_str(), a.categories.clone()), ("liked", "A", mobs));
+        db.set_scout_recommendation_decision(&first.id, "project-a", "clear", "", &[]).unwrap();
         let remaining = db.list_scout_recommendation_decisions(&first.id).unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].project_id, "project-b");
+        assert_eq!(remaining.iter().map(|item| (item.project_id.as_str(), item.decision.as_str())).collect::<Vec<_>>(), vec![("project-b", "seen")]);
+        assert!(db.set_scout_recommendation_decision(&first.id, "project-c", "rejected", "", &[]).is_err());
+    }
+
+    #[test]
+    fn old_hidden_recommendations_become_seen_once() {
+        let dir = std::env::temp_dir().join(format!("modly-db-test-{}", Uuid::new_v4()));
+        let db = Database::new(dir.clone()).unwrap();
+        let target = db.upsert_scout_target("pack".into(), "pack/mods".into(), None).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("DELETE FROM settings WHERE key = 'scout_feedback_v1'", []).unwrap();
+            conn.execute("INSERT INTO scout_recommendation_decisions VALUES (?1, 'old', 'rejected', 'then')", params![target.id]).unwrap();
+        }
+        drop(db);
+        let db = Database::new(dir.clone()).unwrap();
+        let feedback = db.list_scout_recommendation_decisions(&target.id).unwrap();
+        assert_eq!(feedback.iter().map(|item| item.decision.as_str()).collect::<Vec<_>>(), vec!["seen"]);
+        db.set_scout_recommendation_decision(&target.id, "old", "clear", "", &[]).unwrap();
+        drop(db);
+        let db = Database::new(dir).unwrap();
+        assert!(db.list_scout_recommendation_decisions(&target.id).unwrap().is_empty());
     }
 
     #[test]
