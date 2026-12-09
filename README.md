@@ -34,6 +34,6 @@ Modstler shows what it can find in files and available provider data. A clean he
 
 Modstler manages pack contents; it does not launch Minecraft or manage accounts. See the [product scope](docs/PRODUCT.md) for details.
 
-## Development
+## License
 
-Run `npm ci`, then `npm run tauri dev` to start the app. `npm test` runs the frontend tests and the Rust tests; `npm run test:health` and `npm run test:rust` run each suite on its own. See [CLAUDE.md](CLAUDE.md) for the project layout and conventions.
+Modstler is not open source. The code is public to read, and you can use the official installers from Releases, but copying, modifying or redistributing it is not allowed. See [LICENSE](LICENSE).

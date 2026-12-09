@@ -20,6 +20,7 @@ brag-output*/
 
 # Local agent setup
 AGENTS.md
+CLAUDE.md
 .agents/
 .codex/
 features.md
