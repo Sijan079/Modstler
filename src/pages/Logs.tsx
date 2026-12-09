@@ -86,7 +86,7 @@ export function LogsPage() {
     <div className="space-y-6">
       <PageShell
         title="Logs"
-        description="Investigate a Minecraft crash locally and review Modly activity."
+        description="Investigate a Minecraft crash locally and review Modstler activity."
       />
 
       <section aria-labelledby="crash-heading" className="space-y-4">
@@ -120,7 +120,7 @@ export function LogsPage() {
       </section>
 
       <section aria-labelledby="activity-heading" className="space-y-3">
-        <div className="flex items-center justify-between gap-2"><h2 id="activity-heading" className="text-lg font-semibold">Modly activity · last 7 days</h2>
+        <div className="flex items-center justify-between gap-2"><h2 id="activity-heading" className="text-lg font-semibold">Modstler activity · last 7 days</h2>
           <Button variant="outline" onClick={() => void refetch()}>Refresh activity</Button></div>
 
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-card)]">

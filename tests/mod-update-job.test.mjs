@@ -18,7 +18,11 @@ function loadJob(api) {
     "@/lib/api": { api },
     "@/lib/change-plan": { changeFindings: () => [] },
     "@/store/mod-change-job-lock": {
-      acquireModChangeJob: () => (active ? false : ((active = "update"), true)),
+      acquireModChangeJob: () => {
+        if (active) return false;
+        active = "update";
+        return true;
+      },
       releaseModChangeJob: () => { active = null; },
       useModChangeJobLock: { getState: () => ({ activeJob: active }) },
     },

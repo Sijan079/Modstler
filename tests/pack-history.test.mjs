@@ -18,7 +18,7 @@ test("lists added, removed, updated, enabled and disabled mods since the healthy
   assert.deepEqual(diffPackStates(before, before), []);
 });
 
-test("only Modly changes applied after the healthy state are undone, newest first", () => {
+test("only Modstler changes applied after the healthy state are undone, newest first", () => {
   const backup = (id, createdAt, status = "applied", oldFilePath = null, newFilePath = null) => ({ id, createdAt, status, oldFilePath, newFilePath });
   const backups = [
     backup("before", "2026-12-01T00:00:00Z"),

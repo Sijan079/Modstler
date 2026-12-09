@@ -84,7 +84,7 @@ pub fn run() {
                 }
             }
             state::with_state(|s| {
-                s.db.append_log("info", "Modly started", None)
+                s.db.append_log("info", "Modstler started", None)
                     .map_err(|e| e.to_string())
             })?;
             Ok(())

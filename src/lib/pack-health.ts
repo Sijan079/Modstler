@@ -179,7 +179,7 @@ export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "lo
 
   for (const issue of archiveIssues.filter((item) => item.kind === "missingRecordedJar")) {
     const fileName = issue.filePath.split(/[\\/]/).pop() || issue.filePath;
-    add("missingRecordedJar", "Integrity", "error", "confirmed", `Missing JAR: ${fileName}`, "A mod recorded in Modly is missing from disk.", [issue.filePath], "Restore the JAR or scan mods to reconcile the record.", [issue.filePath]);
+    add("missingRecordedJar", "Integrity", "error", "confirmed", `Missing JAR: ${fileName}`, "A mod recorded in Modstler is missing from disk.", [issue.filePath], "Restore the JAR or scan mods to reconcile the record.", [issue.filePath]);
   }
   for (const issue of archiveIssues.filter((item) => item.kind === "unreadableArchive" && !byPath.has(item.filePath))) {
     const fileName = issue.filePath.split(/[\\/]/).pop() || issue.filePath;
@@ -197,7 +197,7 @@ export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "lo
       continue;
     }
     if (mod.parseStatus === "missingManifest" || !mod.observed?.modId || mod.observed.version === "?" || mod.observed.nameIsFallback) {
-      add("incompleteMetadata", "Metadata", "info", "unknown", `Incomplete metadata: ${mod.fileName}`, "Modly cannot fully identify this mod from its local manifest.", [source(mod)], "Inspect the JAR or identify it manually; compatibility checks may be incomplete.", [mod.filePath]);
+      add("incompleteMetadata", "Metadata", "info", "unknown", `Incomplete metadata: ${mod.fileName}`, "Modstler cannot fully identify this mod from its local manifest.", [source(mod)], "Inspect the JAR or identify it manually; compatibility checks may be incomplete.", [mod.filePath]);
     }
     if (!mod.observed) continue;
     if (instance.loader !== "unknown" && mod.observed.loader !== "unknown" && mod.observed.loader !== instance.loader) {

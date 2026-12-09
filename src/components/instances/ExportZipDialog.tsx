@@ -168,7 +168,7 @@ export function ExportZipDialog({
             <li><ExportOptionRow title="Resource Packs" checked={options.includeResourcePacks} disabled={exportRunning} onToggle={() => toggle("includeResourcePacks")} /></li>
             <li><ExportOptionRow title="Shader Packs" checked={options.includeShaderPacks} disabled={exportRunning} onToggle={() => toggle("includeShaderPacks")} /></li>
             <li><ExportOptionRow title="Datapacks" checked={options.includeDatapacks} disabled={exportRunning} onToggle={() => toggle("includeDatapacks")} /></li>
-            <li><ExportOptionRow title="Include Modly manifest" checked={options.includeManifest} disabled={exportRunning} onToggle={() => toggle("includeManifest")} /></li>
+            <li><ExportOptionRow title="Include Modstler manifest" checked={options.includeManifest} disabled={exportRunning} onToggle={() => toggle("includeManifest")} /></li>
           </>}
         </ul>
 

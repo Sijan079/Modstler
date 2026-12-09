@@ -885,7 +885,7 @@ pub async fn toggle_mod_enabled(
                         .trim_end_matches(".disabled"),
                 );
                 if path.exists() {
-                    std::fs::rename(&path, &enabled_path).map_err(|e| e.to_string())?;
+                    std::fs::rename(path, &enabled_path).map_err(|e| e.to_string())?;
                     new_path = enabled_path.to_string_lossy().to_string();
                 }
             } else if disabled_path.exists() {
@@ -1382,7 +1382,7 @@ fn build_mod_list_html(input: &ExportModListInput, css_path: &Path) -> String {
         }
     }
 
-    grouped_mods.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    grouped_mods.sort_by_key(|a| a.0.to_lowercase());
 
     let mut sections = String::new();
     for (category_name, mods) in grouped_mods {
@@ -1678,7 +1678,7 @@ fn carry_saved_modrinth_link(
         parsed.installed_modrinth_version_id = saved.installed_modrinth_version_id.clone();
     }
     if matches!(parsed.side, ModSide::Unknown) {
-        parsed.side = saved.side.clone();
+        parsed.side = saved.side;
     }
     parsed
 }

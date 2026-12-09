@@ -1,4 +1,4 @@
-# Bundled third-party design skill is tooling, not Modly application code.
+# Bundled third-party design skill is tooling, not Modstler application code.
 .agents/skills/ui-ux-pro-max/** linguist-vendored
 
 # Project helper and JavaScript test harness are excluded from language totals.

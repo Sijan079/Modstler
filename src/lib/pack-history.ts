@@ -1,7 +1,7 @@
 import type { ChangeBackup, PackTruth } from "./types.ts";
 
 // "What changed since it last worked": the mods of the last check with no health errors, compared
-// with the pack now. Changes Modly made itself have backups and can be undone; the rest cannot.
+// with the pack now. Changes Modstler made itself have backups and can be undone; the rest cannot.
 
 export interface StateMod {
   filePath: string;
@@ -57,7 +57,7 @@ export function diffPackStates(before: StateMod[], now: StateMod[]): PackChange[
   return changes.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Modly changes made after `since` that are still in place, newest first (the order to undo them). */
+/** Modstler changes made after `since` that are still in place, newest first (the order to undo them). */
 export function undoableBackups(backups: ChangeBackup[], since: string): ChangeBackup[] {
   const cutoff = Date.parse(since);
   return backups
@@ -65,7 +65,7 @@ export function undoableBackups(backups: ChangeBackup[], since: string): ChangeB
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
-/** Whether rolling back can undo this change: an enable/disable toggle, or a file change Modly backed up. */
+/** Whether rolling back can undo this change: an enable/disable toggle, or a file change Modstler backed up. */
 export function canUndo(change: PackChange, backups: ChangeBackup[]): boolean {
   if (change.kind === "enabled" || change.kind === "disabled") return true;
   return backups.some((backup) =>

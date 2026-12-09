@@ -30,7 +30,7 @@ pub fn latest_crash_report(game_dir: &Path) -> Result<Option<(std::path::PathBuf
             continue;
         }
         let modified = entry.metadata()?.modified()?;
-        if newest.as_ref().map_or(true, |(_, time)| modified > *time) {
+        if newest.as_ref().is_none_or(|(_, time)| modified > *time) {
             newest = Some((path, modified));
         }
     }
@@ -363,7 +363,7 @@ pub fn analyze(
         {
             if let Some((_, reasons)) = scores.get_mut(path) {
                 reasons.push(format!(
-                    "Recent Modly-managed {} on {} ({:?}) — context only",
+                    "Recent Modstler-managed {} on {} ({:?}) — context only",
                     if backup.status == "restored" {
                         "restore"
                     } else {

@@ -282,7 +282,7 @@ fn extract_minecraft_version(value: &str) -> Option<String> {
 
 fn extract_version_from_filename(name: &str) -> Option<String> {
     name.split('-')
-        .last()
+        .next_back()
         .map(|s| s.trim_end_matches(".jar").to_string())
 }
 

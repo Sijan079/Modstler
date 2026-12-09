@@ -88,7 +88,7 @@ export function LastWorkingState({ instance, checkedAt, onRolledBack }: { instan
             {changes.map((change) => <li key={`${change.kind}:${change.name}`} className="flex items-center gap-3 px-4 py-2">
               <span className="min-w-0 flex-1 truncate font-medium">{change.name}</span>
               <span className="shrink-0 text-xs text-[var(--color-muted-foreground)]">{changeText[change.kind](change)}</span>
-              <span className={`w-28 shrink-0 text-right text-xs ${canUndo(change, undo) ? "text-[var(--color-primary)]" : "text-[var(--color-muted-foreground)]"}`}>{canUndo(change, undo) ? "Can undo" : "Outside Modly"}</span>
+              <span className={`w-28 shrink-0 text-right text-xs ${canUndo(change, undo) ? "text-[var(--color-primary)]" : "text-[var(--color-muted-foreground)]"}`}>{canUndo(change, undo) ? "Can undo" : "Outside Modstler"}</span>
             </li>)}
           </ul>
         </div>
@@ -100,7 +100,7 @@ export function LastWorkingState({ instance, checkedAt, onRolledBack }: { instan
           <DialogTitle>Roll back {undoable.length} {undoable.length === 1 ? "change" : "changes"}?</DialogTitle>
           <DialogDescription>Puts these mods back the way they were at the last healthy check ({savedAt}).</DialogDescription>
         </DialogHeader>
-        {outside > 0 && <p className="text-sm text-[var(--color-muted-foreground)]">{outside} {outside === 1 ? "change was" : "changes were"} made outside Modly and will stay as {outside === 1 ? "it is" : "they are"}.</p>}
+        {outside > 0 && <p className="text-sm text-[var(--color-muted-foreground)]">{outside} {outside === 1 ? "change was" : "changes were"} made outside Modstler and will stay as {outside === 1 ? "it is" : "they are"}.</p>}
         {error && <p role="alert" className="text-sm text-[var(--color-destructive)]">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="outline" disabled={running} onClick={() => setConfirming(false)}>Cancel</Button>

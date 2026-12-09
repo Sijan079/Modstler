@@ -1293,7 +1293,7 @@ function buildModFamilies(nodes: { id: string; label: string }[], edges: ModRela
     prefixGroups.set(key, [...(prefixGroups.get(key) ?? []), node.id]);
   }
   for (const members of prefixGroups.values()) {
-    if (members.length >= FAMILY_PREFIX_MIN) members.slice(1).forEach((id) => family.union(members[0], id));
+    if (members.length >= FAMILY_PREFIX_MIN) members.slice(1).forEach((id) => { family.union(members[0], id); });
   }
 
   for (const library of libraries) {
@@ -1309,7 +1309,7 @@ function buildModFamilies(nodes: { id: string; label: string }[], edges: ModRela
   for (const [root, group] of members) {
     if (group.length < 2) continue;
     const id = `family:${root}`;
-    group.forEach((nodeId) => familyByNodeId.set(nodeId, id));
+    for (const nodeId of group) familyByNodeId.set(nodeId, id);
     families.push({ id, label: familyLabel(group, labelById, dependents) });
   }
   return { familyByNodeId, families };

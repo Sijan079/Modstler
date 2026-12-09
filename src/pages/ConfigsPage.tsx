@@ -170,7 +170,7 @@ export default function ConfigsPage() {
         <DialogContent className="modly-modal-scrollbar max-h-[90dvh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Review Leftover Configs</DialogTitle>
-            <DialogDescription>These match mod IDs Modly recorded but no longer finds installed. Review before removing.</DialogDescription>
+            <DialogDescription>These match mod IDs Modstler recorded but no longer finds installed. Review before removing.</DialogDescription>
           </DialogHeader>
           <div className="modly-modal-scrollbar max-h-72 overflow-y-auto rounded-md border border-[var(--color-border)]">
             {scanJob.unused.map((item) => (

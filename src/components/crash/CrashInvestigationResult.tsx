@@ -25,7 +25,7 @@ export function CrashResult({ analysis, current }: { analysis: CrashAnalysis; cu
           <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--color-muted-foreground)]">{candidate.evidence.map((reason) => <li key={reason} className="break-all">{reason}</li>)}</ul>
         </CardContent></Card>)}
     </div>
-    {analysis.recentChanges.length > 0 && <Card><CardContent className="space-y-2 pt-5 text-sm"><h3 className="font-semibold">Recent Modly changes · context only</h3><ul className="list-disc pl-5">{analysis.recentChanges.map((item) => <li key={item} className="break-all">{item}</li>)}</ul></CardContent></Card>}
+    {analysis.recentChanges.length > 0 && <Card><CardContent className="space-y-2 pt-5 text-sm"><h3 className="font-semibold">Recent Modstler changes · context only</h3><ul className="list-disc pl-5">{analysis.recentChanges.map((item) => <li key={item} className="break-all">{item}</li>)}</ul></CardContent></Card>}
     <Card><CardContent className="space-y-2 pt-5 text-sm"><h3 className="font-semibold">Unmapped stack frames ({analysis.unmappedFrames.length})</h3>
       {analysis.unmappedFrames.length ? <ul className="max-h-40 list-disc space-y-1 overflow-auto pl-5 font-mono text-xs">{analysis.unmappedFrames.map((frame, index) => <li key={`${frame}-${index}`} className="break-all">{frame}</li>)}</ul> : <p className="text-[var(--color-muted-foreground)]">No unmapped frames in the extracted trace.</p>}
     </CardContent></Card>

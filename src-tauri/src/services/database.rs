@@ -882,17 +882,15 @@ impl Database {
             anyhow::bail!("Source instance directory does not exist");
         }
         let mut total = count_files(source_path)?;
-        for override_path in [
+        for path in [
             &source.resource_packs_path,
             &source.shader_packs_path,
             &source.data_packs_path,
             &source.config_path,
-        ] {
-            if let Some(path) = override_path {
-                let path = std::path::Path::new(path);
-                if path.exists() && !path.starts_with(source_path) {
-                    total += count_files(path)?;
-                }
+        ].into_iter().flatten() {
+            let path = std::path::Path::new(path);
+            if path.exists() && !path.starts_with(source_path) {
+                total += count_files(path)?;
             }
         }
         for kind in [PackType::ResourcePack, PackType::ShaderPack, PackType::Datapack] {
@@ -1018,7 +1016,7 @@ impl Database {
                 "SELECT id, instance_id, file_name, file_path, installed_at, enabled, hash_sha256, source_url, metadata_json, to_be_deleted
                  FROM mods WHERE instance_id = ?1 ORDER BY file_name",
             )?;
-            let rows = stmt.query_map(params![instance_id], |row| Self::row_to_mod_file(row))?;
+            let rows = stmt.query_map(params![instance_id], Self::row_to_mod_file)?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
         self.attach_mod_details(mods)
@@ -1217,7 +1215,7 @@ impl Database {
 
         let metadata_json = metadata
             .as_ref()
-            .map(|m| serde_json::to_string(m))
+            .map(serde_json::to_string)
             .transpose()?;
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute(
@@ -2600,7 +2598,7 @@ impl Database {
 
         let metadata_json = metadata
             .as_ref()
-            .map(|m| serde_json::to_string(m))
+            .map(serde_json::to_string)
             .transpose()?;
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute(
@@ -3350,7 +3348,7 @@ mod tests {
             .unwrap();
         insert_mod(&db, &instance.id, "marked", "marked.jar");
         let id = "marked".to_string();
-        db.set_mod_deletion_mark(&instance.id, &[id.clone()], true)
+        db.set_mod_deletion_mark(&instance.id, std::slice::from_ref(&id), true)
             .unwrap();
         let mod_file = db.get_mod_by_id(&id).unwrap().unwrap();
         assert!(mod_file.to_be_deleted);

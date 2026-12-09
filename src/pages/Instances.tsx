@@ -255,7 +255,7 @@ export function InstancesPage() {
         active: true,
         current: 1,
         total: 4,
-        fileName: "Importing ZIP archive and Modly metadata...",
+        fileName: "Importing ZIP archive and Modstler metadata...",
         error: null,
       });
       const importedInstance = await api.instances.importZip(name, file, dest);

@@ -29,3 +29,9 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 keyring = "4.2.0"
+
+# Baseline for existing code; refactor these before tightening.
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+enum_variant_names = "allow"

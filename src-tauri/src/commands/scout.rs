@@ -169,7 +169,7 @@ pub async fn create_scout_instance_target(instance_id: String) -> Result<ScoutTa
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Minecraft instance not found".to_string())?;
         let mods_path =
-            resolve_mods_path(&Path::new(&instance.game_dir)).map_err(|error| error.to_string())?;
+            resolve_mods_path(Path::new(&instance.game_dir)).map_err(|error| error.to_string())?;
         state
             .db
             .upsert_scout_target(
@@ -697,7 +697,7 @@ async fn fetch_source_description(source: &str) -> Option<String> {
     if let Ok(Some(value)) = with_state(|state| state.db.get_scout_provider_cache(&cache_key, 7 * 24 * 60 * 60).map_err(|error| error.to_string())) {
         return Some(value);
     }
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(8)).user_agent("Modly Discover").build().ok()?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(8)).user_agent("Modstler Discover").build().ok()?;
     let response = client.get(&fetch_url).header(reqwest::header::ACCEPT, "application/vnd.github.raw+json").send().await.ok()?.error_for_status().ok()?;
     if response.content_length().is_some_and(|length| length > 512_000) { return None; }
     let body = response.text().await.ok()?;
@@ -758,7 +758,7 @@ pub fn environment_api_key(name: &str) -> Option<String> {
 }
 
 async fn fetch_curseforge_description(slug: &str, source: &str, key: &str) -> Option<String> {
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(8)).user_agent("Modly Discover").build().ok()?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(8)).user_agent("Modstler Discover").build().ok()?;
     let search: serde_json::Value = client.get("https://api.curseforge.com/v1/mods/search")
         .header("x-api-key", key).query(&[("gameId", "432"), ("slug", slug)])
         .send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
@@ -980,7 +980,7 @@ fn eligible_candidates(candidates: Vec<crate::models::scout::CandidateMod>, inst
             && !installed.contains(&normalize_identifier(&candidate.title))
             && !installed.contains(&normalize_identifier(&candidate.project_id))
             && !rejected.contains(&candidate.project_id)
-            && project_url_key(&candidate.project_url).map_or(true, |url| !kept_urls.contains(&url))
+            && project_url_key(&candidate.project_url).is_none_or(|url| !kept_urls.contains(&url))
     }).collect()
 }
 
@@ -1037,7 +1037,7 @@ async fn search_candidates_for_analysis(
         let mut result: CandidateSearchResult =
             serde_json::from_str(&json).map_err(|error| error.to_string())?;
         result.recommendations.retain(|item| !rejected.contains(&item.candidate.project_id)
-            && project_url_key(&item.candidate.project_url).map_or(true, |url| !kept_urls.contains(&url)));
+            && project_url_key(&item.candidate.project_url).is_none_or(|url| !kept_urls.contains(&url)));
         result.recommendations.truncate(max_results);
         result.from_cache = true;
         if let Some(job) = job { job.progress(4, 4, "Recommendations ready"); }
