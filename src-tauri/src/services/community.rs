@@ -140,6 +140,17 @@ pub fn source_from_saved_mod(
     }
 }
 
+/// Whether a stored issue source still describes this mod: same project, same
+/// local link when there is no provider project, and checked recently enough.
+pub fn reusable_source(stored: &IssueSource, current: &IssueSource) -> bool {
+    stored.project_id == current.project_id
+        && (stored.provider != "local" || stored.source_url == current.source_url)
+        && fresh(
+            &stored.checked_at,
+            if stored.status == "providerError" { 1 } else { 24 },
+        )
+}
+
 pub async fn resolve_source(client: &Client, mut source: IssueSource) -> IssueSource {
     if let Some(project_id) = &source.project_id {
         let response = client
@@ -288,8 +299,17 @@ pub async fn search_github(
     repository: &str,
     query: &str,
 ) -> Result<Vec<GitHubIssue>> {
+    search_github_at(client, GITHUB_API, repository, query).await
+}
+
+async fn search_github_at(
+    client: &Client,
+    api: &str,
+    repository: &str,
+    query: &str,
+) -> Result<Vec<GitHubIssue>> {
     let response = client
-        .get(format!("{GITHUB_API}/search/issues"))
+        .get(format!("{api}/search/issues"))
         .header("Accept", "application/vnd.github+json")
         .query(&[("q", query), ("per_page", "20")])
         .send()
@@ -510,10 +530,93 @@ fn mentioned_minecraft_version(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::io::{Read, Write};
 
-    fn analysis() -> CrashAnalysis {
+    /// Serves one canned HTTP response on localhost, standing in for the GitHub API.
+    fn fake_github(response: impl Into<String>, stall: bool) -> String {
+        let response: String = response.into();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            if stall {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            let _ = stream.write_all(response.as_bytes());
+        });
+        format!("http://{address}")
+    }
+
+    fn search(api: &str) -> Result<Vec<GitHubIssue>> {
+        let client = Client::builder()
+            .timeout(std::time::Duration::from_millis(500))
+            .build()
+            .unwrap();
+        tauri::async_runtime::block_on(search_github_at(&client, api, "acme/alpha", "query"))
+    }
+
+    fn json_response(body: &'static str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[test]
+    fn rate_limit_and_access_errors_are_reported_with_bounded_retry_hint() {
+        let limited = search(&fake_github(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            false,
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(limited.contains("rate limited or inaccessible") && limited.contains("retry after 60"), "{limited}");
+
+        let forbidden = search(&fake_github(
+            "HTTP/1.1 403 Forbidden\r\nRetry-After: 999999999999999999999999\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            false,
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(forbidden.contains("rate limited or inaccessible"), "{forbidden}");
+        assert!(!forbidden.contains("retry after"), "oversized header is dropped: {forbidden}");
+    }
+
+    #[test]
+    fn server_errors_malformed_json_and_stalls_fail_instead_of_hanging() {
+        let server = search(&fake_github(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            false,
+        ));
+        assert!(server.is_err());
+        let malformed = search(&fake_github(json_response("{\"items\": [ {"), false));
+        assert!(malformed.is_err());
+        let started = std::time::Instant::now();
+        let stalled = search(&fake_github(json_response("{\"items\": []}"), true));
+        assert!(stalled.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "timeout must stop the wait");
+        let unreachable = search("http://127.0.0.1:1");
+        assert!(unreachable.is_err());
+    }
+
+    #[test]
+    fn missing_or_null_fields_and_foreign_results_are_tolerated_or_dropped() {
+        let body = r#"{"items": [
+            {"number": 1, "title": "Crash", "html_url": "https://github.com/acme/alpha/issues/1", "state": "open", "updated_at": "2026-01-01T00:00:00Z", "body": null},
+            {"number": 2, "title": "PR", "html_url": "https://github.com/acme/alpha/pull/2", "state": "open", "updated_at": "2026-01-01T00:00:00Z", "pull_request": {}},
+            {"number": 3, "title": "Other repo", "html_url": "https://github.com/evil/alpha/issues/3", "state": "open", "updated_at": "2026-01-01T00:00:00Z"}
+        ]}"#;
+        let issues = search(&fake_github(json_response(body), false)).unwrap();
+        assert_eq!(issues.iter().map(|issue| issue.number).collect::<Vec<_>>(), vec![1]);
+        let missing_items = search(&fake_github(json_response("{}"), false));
+        assert!(missing_items.is_err(), "a response without items is an error, not an empty result");
+    }
+
+    pub(crate) fn analysis() -> CrashAnalysis {
         CrashAnalysis {
             fingerprint: "fingerprint".into(),
             instance_id: "pack".into(),
@@ -595,6 +698,38 @@ mod tests {
         assert_ne!(
             cache_key("one", "mods/a.jar", "query"),
             cache_key("one", "mods/b.jar", "query")
+        );
+    }
+
+    #[test]
+    fn changed_project_or_link_refreshes_the_stored_issue_source() {
+        let source = |project: Option<&str>, provider: &str, url: &str, status: &str, hours_ago: i64| IssueSource {
+            instance_id: "pack".into(),
+            file_path: "mods/alpha.jar".into(),
+            project_id: project.map(Into::into),
+            issue_url: None,
+            source_url: Some(url.into()),
+            repository: None,
+            provider: provider.into(),
+            checked_at: (chrono::Utc::now() - chrono::Duration::hours(hours_ago)).to_rfc3339(),
+            status: status.into(),
+        };
+        let modrinth = source(Some("alpha"), "modrinth", "https://github.com/acme/alpha", "github", 0);
+        assert!(reusable_source(&source(Some("alpha"), "modrinth", "https://github.com/acme/alpha", "github", 2), &modrinth));
+        assert!(!reusable_source(&source(Some("other"), "modrinth", "https://github.com/acme/alpha", "github", 2), &modrinth), "file now holds another project");
+        assert!(!reusable_source(&source(Some("alpha"), "modrinth", "https://github.com/acme/alpha", "github", 25), &modrinth), "expired");
+        assert!(!reusable_source(&source(Some("alpha"), "modrinth", "https://github.com/acme/alpha", "providerError", 2), &modrinth), "provider errors retry sooner");
+        let local = source(None, "local", "https://github.com/acme/alpha", "github", 0);
+        assert!(reusable_source(&source(None, "local", "https://github.com/acme/alpha", "github", 2), &local));
+        assert!(!reusable_source(&source(None, "local", "https://github.com/acme/moved", "github", 2), &local), "local link changed");
+
+        // Cached search results are keyed by the query, which names the repository,
+        // so a new repository never reuses results cached for the old one.
+        let analysis = analysis();
+        let candidate = &analysis.candidates[0];
+        assert_ne!(
+            cache_key("fp", "mods/alpha.jar", &search_query("acme/alpha", candidate, None, &analysis)),
+            cache_key("fp", "mods/alpha.jar", &search_query("acme/moved", candidate, None, &analysis))
         );
     }
 

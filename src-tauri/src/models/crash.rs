@@ -34,5 +34,66 @@ pub struct CrashEnvironmentEntry {
 pub struct CrashCandidate {
     pub file_path: String,
     pub name: String,
-    pub evidence: Vec<String>,
+    pub evidence: Vec<CrashEvidence>,
+}
+
+/// Why a mod is a crash candidate. Direct kinds come from the report itself;
+/// the others are context and never point at a cause on their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CrashEvidenceKind {
+    ExplicitModId,
+    ModFileEntry,
+    StackTrace,
+    DeclaredDependency,
+    RecentChange,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "SavedCrashEvidence")]
+pub struct CrashEvidence {
+    pub kind: CrashEvidenceKind,
+    pub detail: String,
+}
+
+impl CrashEvidence {
+    pub fn new(kind: CrashEvidenceKind, detail: String) -> Self {
+        Self { kind, detail }
+    }
+}
+
+/// Analyses saved before evidence was typed stored plain strings.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedCrashEvidence {
+    Typed {
+        kind: CrashEvidenceKind,
+        detail: String,
+    },
+    Legacy(String),
+}
+
+impl From<SavedCrashEvidence> for CrashEvidence {
+    fn from(saved: SavedCrashEvidence) -> Self {
+        match saved {
+            SavedCrashEvidence::Typed { kind, detail } => Self { kind, detail },
+            SavedCrashEvidence::Legacy(detail) => {
+                let kind = if detail.starts_with("Explicit mod ID") {
+                    CrashEvidenceKind::ExplicitModId
+                } else if detail.starts_with("Mod File entry") {
+                    CrashEvidenceKind::ModFileEntry
+                } else if detail.starts_with("Appears in stack trace") {
+                    CrashEvidenceKind::StackTrace
+                } else if detail.starts_with("Possible relationship") {
+                    CrashEvidenceKind::DeclaredDependency
+                } else if detail.starts_with("Recent ") {
+                    CrashEvidenceKind::RecentChange
+                } else {
+                    CrashEvidenceKind::Other
+                };
+                Self { kind, detail }
+            }
+        }
+    }
 }

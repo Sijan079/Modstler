@@ -26,14 +26,19 @@ export function LogsPage() {
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [community, setCommunity] = useState<CommunitySearchResult | null>(null);
-  const [communityError, setCommunityError] = useState<string | null>(null);
-  const [searchingCommunity, setSearchingCommunity] = useState(false);
+  // Loading and error state remember which instance + analysis they belong to, so switching
+  // instance mid-search never shows another analysis's search as running or failed.
+  const [communityError, setCommunityError] = useState<{ key: string; message: string } | null>(null);
+  const [searchingKey, setSearchingKey] = useState<string | null>(null);
   const { data: saved, isPending: loadingSaved, error: savedError, refetch: reloadSaved } = useQuery({
     queryKey: ["crash-latest", instance?.id],
     enabled: !!instance,
     queryFn: () => api.crash.latest(instance!.id),
   });
   const analysis = active?.instanceId === instance?.id ? active : saved;
+  const searchKey = instance && analysis ? `${instance.id}:${analysis.fingerprint}` : null;
+  const searchingCommunity = searchKey !== null && searchingKey === searchKey;
+  const communityErrorMessage = communityError?.key === searchKey ? communityError.message : null;
   const { data: analysisCurrent, isPending: checkingSnapshot, error: snapshotError } = useQuery({
     queryKey: ["crash-current", instance?.id, analysis?.fingerprint],
     enabled: !!instance && !!analysis,
@@ -58,15 +63,16 @@ export function LogsPage() {
     }
   };
   const findCommunityReports = async () => {
-    if (!instance || !analysis || analysisCurrent !== true || searchingCommunity) return;
-    setSearchingCommunity(true);
+    if (!instance || !analysis || !searchKey || analysisCurrent !== true || searchingCommunity) return;
+    const key = searchKey;
+    setSearchingKey(key);
     setCommunityError(null);
     try {
       setCommunity(await api.crash.community(instance.id, analysis.fingerprint));
     } catch (error) {
-      setCommunityError(String(error));
+      setCommunityError({ key, message: String(error) });
     } finally {
-      setSearchingCommunity(false);
+      setSearchingKey((current) => (current === key ? null : current));
     }
   };
   const { data: logs = [], isLoading, refetch } = useQuery({
@@ -111,7 +117,7 @@ export function LogsPage() {
             <section aria-labelledby="community-heading" className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 id="community-heading" className="font-semibold">Community reports</h3><p className="text-sm text-[var(--color-muted-foreground)]">Search issue trackers for up to five local investigation candidates. Reports are supporting evidence only.</p></div>
                 <Button variant="outline" onClick={() => void findCommunityReports()} disabled={searchingCommunity || analysisCurrent !== true || analysis.candidates.length === 0}>{searchingCommunity ? "Searching..." : "Search community reports"}</Button></div>
-              {communityError && <Card><CardContent className="pt-5 text-sm" role="alert">Could not search community reports: {communityError} Reanalyze the report if the pack changed, then try again.</CardContent></Card>}
+              {communityErrorMessage && <Card><CardContent className="pt-5 text-sm" role="alert">Could not search community reports: {communityErrorMessage} Reanalyze the report if the pack changed, then try again.</CardContent></Card>}
               {searchingCommunity && <p role="status" aria-busy="true" className="text-sm text-[var(--color-muted-foreground)]">Checking provider issue links and relevant GitHub issues...</p>}
               {community?.fingerprint === analysis.fingerprint && <CommunityResults result={community} analysis={analysis} current={analysisCurrent === true} />}
             </section>

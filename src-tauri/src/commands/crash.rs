@@ -3,12 +3,7 @@ use std::path::Path;
 use tauri::command;
 
 use crate::models::crash::CrashAnalysis;
-use crate::models::mod_metadata::LoaderKind;
-use crate::services::change_plan::list_change_history;
-use crate::services::crash::{
-    analyze, fingerprint, latest_crash_report, read_report, snapshot_current,
-};
-use crate::services::pack_truth::scan_pack_truth;
+use crate::services::crash::{analyze_saved, latest_crash_report, snapshot_current};
 use crate::state::with_state;
 
 #[derive(serde::Serialize)]
@@ -42,40 +37,7 @@ pub async fn analyze_crash_report(
 ) -> Result<CrashAnalysis, String> {
     tauri::async_runtime::spawn_blocking(move || {
         with_state(|state| {
-            let instance = state
-                .db
-                .get_instance(&instance_id)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "Instance not found".to_string())?;
-            let report = read_report(Path::new(&source_path)).map_err(|error| error.to_string())?;
-            let backups =
-                list_change_history(state, &instance_id).map_err(|error| error.to_string())?;
-            let saved_mods = state
-                .db
-                .list_mods(&instance_id)
-                .map_err(|error| error.to_string())?;
-            let truth = scan_pack_truth(
-                &instance_id,
-                &Path::new(&instance.game_dir).join("mods"),
-                &saved_mods,
-                LoaderKind::from_str(instance.loader.as_str()),
-            )
-            .map_err(|error| error.to_string())?;
-            let key = fingerprint(&report, &source_path, &instance, &backups, &truth)
-                .map_err(|error| error.to_string())?;
-            if let Some(saved) = state
-                .db
-                .get_crash_analysis(&instance_id, &key)
-                .map_err(|error| error.to_string())?
-            {
-                return Ok(saved);
-            }
-            let result = analyze(&report, &instance, &source_path, key, &truth, &backups);
-            state
-                .db
-                .save_crash_analysis(&result)
-                .map_err(|error| error.to_string())?;
-            Ok(result)
+            analyze_saved(state, &instance_id, &source_path).map_err(|error| error.to_string())
         })
     })
     .await

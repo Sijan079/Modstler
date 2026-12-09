@@ -385,3 +385,17 @@ async function resolveChanges({
     return null;
   }
 }
+
+/** An update can be applied only for an exact, provider-confirmed mod match; nothing else
+ * (a crash lead, a community report) makes a row updatable. */
+export function canReplaceArtifact(row: UpdateRow): boolean {
+  return (
+    row.status === "updateAvailable" &&
+    !!row.latestFile &&
+    !!row.latestVersionId &&
+    !!row.projectId &&
+    row.matchConfidence === "exact" &&
+    row.confirmed &&
+    row.itemType === "mod"
+  );
+}

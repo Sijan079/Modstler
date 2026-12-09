@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { combinedTruth, resolveFixes, resolveUpdates, unmetRequirements } from "../src/lib/update-requirements.ts";
+import { canReplaceArtifact, combinedTruth, resolveFixes, resolveUpdates, unmetRequirements } from "../src/lib/update-requirements.ts";
 
 const meta = (modId, version, deps = {}) => ({
   name: modId, version, authors: [], modrinthUrl: null, loader: "neoforge", side: "both", modId, providedModIds: [],
@@ -295,4 +295,17 @@ test("installing a suggestion keeps the picked version and adds a missing librar
     ["new:liteminer", "4.6", "s1"],
     ["new:konfig", "1.0", null],
   ]);
+});
+
+test("only an exact, provider-confirmed match can be updated", () => {
+  const row = {
+    status: "updateAvailable", latestFile: { url: "https://cdn.modrinth.com/x.jar" }, latestVersionId: "v2",
+    projectId: "alpha", matchConfidence: "exact", confirmed: true, itemType: "mod",
+  };
+  assert.equal(canReplaceArtifact(row), true);
+  assert.equal(canReplaceArtifact({ ...row, confirmed: false }), false, "a crash link or issue label alone never enables an update");
+  assert.equal(canReplaceArtifact({ ...row, matchConfidence: "probable" }), false);
+  assert.equal(canReplaceArtifact({ ...row, status: "upToDate" }), false);
+  assert.equal(canReplaceArtifact({ ...row, latestFile: null }), false);
+  assert.equal(canReplaceArtifact({ ...row, itemType: "resourcepack" }), false);
 });

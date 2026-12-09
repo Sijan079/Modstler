@@ -1,4 +1,7 @@
-import type { CrashAnalysis, Instance, ObservedMod, PackArchiveIssue, PackTruth, SavedUpdateCheck } from "@/lib/types";
+import type { CrashAnalysis, CrashEvidenceKind, Instance, ObservedMod, PackArchiveIssue, PackTruth, SavedUpdateCheck } from "@/lib/types";
+
+/** Evidence taken from the crash report itself; anything else is context only. */
+const DIRECT_CRASH_EVIDENCE: readonly CrashEvidenceKind[] = ["explicitModId", "modFileEntry", "stackTrace"];
 
 export type HealthCategory = "Crashes" | "Compatibility" | "Dependencies" | "Integrity" | "Updates" | "Orphans" | "Metadata";
 export type HealthCertainty = "confirmed" | "knownIncompatibility" | "possible" | "unknown";
@@ -270,15 +273,16 @@ export function analyzePackHealth(truth: PackTruth, instance: Pick<Instance, "lo
   if (crash) {
     const { analysis } = crash;
     const exception = analysis.exceptionType?.split(".").pop() ?? "unknown error";
-    const leads = analysis.candidates;
-    const evidence = [`Report: ${crash.reportPath}`, `Crashed: ${crash.crashedAt}`, ...(analysis.exceptionMessage ? [analysis.exceptionMessage] : []), ...leads.map((lead) => `${lead.name}: ${lead.evidence.join("; ")}`)];
+    // Only mods the report itself points at are leads; dependency or recent-change links are context.
+    const leads = analysis.candidates.filter((candidate) => candidate.evidence.some((item) => DIRECT_CRASH_EVIDENCE.includes(item.kind)));
+    const evidence = [`Report: ${crash.reportPath}`, `Crashed: ${crash.crashedAt}`, ...(analysis.exceptionMessage ? [analysis.exceptionMessage] : []), ...analysis.candidates.map((candidate) => `${candidate.name}: ${candidate.evidence.map((item) => item.detail).join("; ")}`)];
     const paths = leads.map((lead) => lead.filePath);
     if (crash.changedSince) {
       add("crashBeforeChange", "Crashes", "info", "possible", `Last crash (${exception}) happened before your latest change`, "The pack has changed since the game last crashed, so the crash may already be fixed.", evidence, "Launch the game to confirm. A new crash will show up here on the next check.", paths, { kind: "openLogs" });
     } else {
       const names = leads.map((lead) => lead.name).join(", ");
-      add("crash", "Crashes", "error", "possible", `Game crashed: ${exception}`, leads.length ? `Likely cause: ${names}.` : "No single mod stood out in the crash report.", evidence,
-        leads.length === 1 ? `Disable ${leads[0].name} and launch again. Open Logs for the full analysis.` : leads.length ? "Disable the likely causes one at a time and launch again. Open Logs for the full analysis." : "Open Logs for the full analysis.",
+      add("crash", "Crashes", "error", "possible", `Game crashed: ${exception}`, leads.length ? `The report points at ${names}. Worth investigating, not confirmed.` : "No single mod stood out in the crash report.", evidence,
+        leads.length === 1 ? `Disable ${leads[0].name} and launch again. Open Logs for the full analysis.` : leads.length ? "Disable these mods one at a time and launch again. Open Logs for the full analysis." : "Open Logs for the full analysis.",
         paths, leads.length === 1 ? { kind: "disable", filePath: leads[0].filePath } : { kind: "openLogs" });
     }
   }

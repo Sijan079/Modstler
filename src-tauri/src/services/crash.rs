@@ -7,7 +7,9 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::models::change_plan::ChangeBackup;
-use crate::models::crash::{CrashAnalysis, CrashCandidate, CrashEnvironmentEntry};
+use crate::models::crash::{
+    CrashAnalysis, CrashCandidate, CrashEnvironmentEntry, CrashEvidence, CrashEvidenceKind,
+};
 use crate::models::instance::Instance;
 use crate::models::mod_metadata::LoaderKind;
 use crate::models::pack_truth::{PackTruth, RelationshipResolution};
@@ -80,7 +82,7 @@ pub fn fingerprint(
     truth: &PackTruth,
 ) -> Result<String> {
     let mut hasher = Sha256::new();
-    hasher.update(b"modly-crash-v3\0");
+    hasher.update(b"modly-crash-v4\0");
     hasher.update(report.as_bytes());
     hasher.update(source_path.as_bytes());
     hasher.update(instance.id.as_bytes());
@@ -129,6 +131,31 @@ pub fn snapshot_current(state: &AppState, instance_id: &str, key: &str) -> Resul
         LoaderKind::from_str(instance.loader.as_str()),
     )?;
     Ok(fingerprint(&report, &saved.source_path, &instance, &history, &truth)? == key)
+}
+
+/// Analyzes a report against the pack as it is now, reusing a saved analysis
+/// only when the report, pack files and change history all still match.
+pub fn analyze_saved(state: &AppState, instance_id: &str, source_path: &str) -> Result<CrashAnalysis> {
+    let instance = state
+        .db
+        .get_instance(instance_id)?
+        .context("Instance not found")?;
+    let report = read_report(Path::new(source_path))?;
+    let backups = list_change_history(state, instance_id)?;
+    let saved_mods = state.db.list_mods(instance_id)?;
+    let truth = scan_pack_truth(
+        instance_id,
+        &Path::new(&instance.game_dir).join("mods"),
+        &saved_mods,
+        LoaderKind::from_str(instance.loader.as_str()),
+    )?;
+    let key = fingerprint(&report, source_path, &instance, &backups, &truth)?;
+    if let Some(saved) = state.db.get_crash_analysis(instance_id, &key)? {
+        return Ok(saved);
+    }
+    let result = analyze(&report, &instance, source_path, key, &truth, &backups);
+    state.db.save_crash_analysis(&result)?;
+    Ok(result)
 }
 
 pub fn analyze(
@@ -235,7 +262,7 @@ pub fn analyze(
     })
     .collect();
     let explicit_ids = explicit_mod_ids(frame_lines);
-    let mut scores = HashMap::<String, (i32, Vec<String>)>::new();
+    let mut scores = HashMap::<String, (i32, Vec<CrashEvidence>)>::new();
     let mut mapped_frames = HashSet::new();
     let enabled = truth
         .mods
@@ -255,9 +282,12 @@ pub fn analyze(
             .collect::<Vec<_>>();
         let mut reasons = Vec::new();
         if ids.iter().any(|id| explicit_ids.contains(id)) {
-            reasons.push(format!(
-                "Explicit mod ID in report: {}",
-                ids.iter().find(|id| explicit_ids.contains(*id)).unwrap()
+            reasons.push(CrashEvidence::new(
+                CrashEvidenceKind::ExplicitModId,
+                format!(
+                    "Explicit mod ID in report: {}",
+                    ids.iter().find(|id| explicit_ids.contains(*id)).unwrap()
+                ),
             ));
         }
         let stem = mod_file
@@ -266,12 +296,17 @@ pub fn analyze(
             .trim_end_matches(".jar")
             .to_ascii_lowercase();
         if frame_lines.iter().any(|line| {
-            line.starts_with("Mod File:")
-                && line
-                    .to_ascii_lowercase()
-                    .contains(&mod_file.file_name.to_ascii_lowercase())
+            line.strip_prefix("Mod File:").is_some_and(|path| {
+                path.trim()
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&mod_file.file_name))
+            })
         }) {
-            reasons.push(format!("Mod File entry names {}", mod_file.file_name));
+            reasons.push(CrashEvidence::new(
+                CrashEvidenceKind::ModFileEntry,
+                format!("Mod File entry names {}", mod_file.file_name),
+            ));
         }
         for (index, frame) in stack_frames.iter().enumerate() {
             let package = frame
@@ -302,11 +337,14 @@ pub fn analyze(
                 mapped_frames.insert(index);
                 if reasons
                     .iter()
-                    .filter(|reason| reason.starts_with("Appears in stack trace"))
+                    .filter(|reason| reason.kind == CrashEvidenceKind::StackTrace)
                     .count()
                     < 2
                 {
-                    reasons.push(format!("Appears in stack trace: {frame}"));
+                    reasons.push(CrashEvidence::new(
+                        CrashEvidenceKind::StackTrace,
+                        format!("Appears in stack trace: {frame}"),
+                    ));
                 }
             }
         }
@@ -336,9 +374,12 @@ pub fn analyze(
         {
             continue;
         }
-        let label = format!(
-            "Possible relationship: declared required dependency {} → {}",
-            edge.source_file_path, target
+        let label = CrashEvidence::new(
+            CrashEvidenceKind::DeclaredDependency,
+            format!(
+                "Possible relationship: declared required dependency {} → {}",
+                edge.source_file_path, target
+            ),
         );
         let entry = scores.entry(related.clone()).or_insert((0, Vec::new()));
         if !entry.1.contains(&label) {
@@ -362,15 +403,18 @@ pub fn analyze(
             .flatten()
         {
             if let Some((_, reasons)) = scores.get_mut(path) {
-                reasons.push(format!(
-                    "Recent Modstler-managed {} on {} ({:?}) — context only",
-                    if backup.status == "restored" {
-                        "restore"
-                    } else {
-                        "change"
-                    },
-                    backup.created_at,
-                    backup.kind
+                reasons.push(CrashEvidence::new(
+                    CrashEvidenceKind::RecentChange,
+                    format!(
+                        "Recent Modstler-managed {} on {} ({:?}) — context only",
+                        if backup.status == "restored" {
+                            "restore"
+                        } else {
+                            "change"
+                        },
+                        backup.created_at,
+                        backup.kind
+                    ),
                 ));
             }
         }
@@ -586,7 +630,7 @@ mod tests {
         );
         assert_eq!(result.candidates.len(), 2);
         assert_eq!(result.candidates[0].name, "alpha");
-        assert!(result.candidates[1].evidence[0].contains("Possible relationship"));
+        assert_eq!(result.candidates[1].evidence[0].kind, CrashEvidenceKind::DeclaredDependency);
         assert_eq!(
             result.unmapped_frames,
             vec!["net.minecraft.Main.main(Main.java:1)"]
@@ -823,6 +867,109 @@ mod tests {
         );
         assert_eq!(result.candidates.len(), 2);
         assert!(!result.candidates.iter().any(|item| item.name == "third"));
+    }
+
+    fn pack(ids: &[&str]) -> PackTruth {
+        PackTruth {
+            instance_id: "pack".into(),
+            mods: ids.iter().map(|id| installed(id)).collect(),
+            relationships: vec![],
+        }
+    }
+
+    #[test]
+    fn nested_caused_by_reports_the_root_cause_and_keeps_every_frame() {
+        let report = "java.lang.RuntimeException: outer\n\tat com.alphamod.Outer.run(Outer.java:1)\nCaused by: java.lang.IllegalStateException: middle\n\tat com.alphamod.Middle.run(Middle.java:2)\nCaused by: java.lang.NullPointerException: root\n\tat com.bravomod.Core.run(Core.java:3)";
+        let result = analyze(report, &instance(), "crash.txt", "key".into(), &pack(&["alphamod", "bravomod"]), &[]);
+        assert_eq!(result.exception_type.as_deref(), Some("java.lang.NullPointerException"));
+        assert_eq!(result.exception_message.as_deref(), Some("root"));
+        assert_eq!(result.stack_frames.len(), 3);
+        let names = result.candidates.iter().map(|item| item.name.as_str()).collect::<HashSet<_>>();
+        assert_eq!(names, HashSet::from(["alphamod", "bravomod"]));
+    }
+
+    #[test]
+    fn vanilla_only_crash_selects_no_mod() {
+        let report = "Minecraft Version: 1.20.1\njava.lang.OutOfMemoryError: Java heap space\n\tat java.util.Arrays.copyOf(Arrays.java:1)\n\tat net.minecraft.client.Minecraft.run(Minecraft.java:2)\n\tat net.fabricmc.loader.Launch.main(Launch.java:3)";
+        let result = analyze(report, &instance(), "crash.txt", "key".into(), &pack(&["alphamod", "bravomod"]), &[]);
+        assert_eq!(result.exception_type.as_deref(), Some("java.lang.OutOfMemoryError"));
+        assert!(result.candidates.is_empty());
+        assert_eq!(result.unmapped_frames.len(), 3);
+    }
+
+    #[test]
+    fn unknown_loader_report_still_maps_frames_without_inventing_a_loader_version() {
+        let report = "Loader: SomeNewLoader 0.1\njava.lang.IllegalStateException: boom\n\tat com.alphamod.Core.run(Core.java:1)";
+        let result = analyze(report, &instance(), "crash.txt", "key".into(), &pack(&["alphamod"]), &[]);
+        assert!(result.loader_version.is_none());
+        assert_eq!(result.candidates.len(), 1);
+    }
+
+    #[test]
+    fn mod_file_entries_match_windows_and_unix_paths_by_exact_file_name() {
+        for line in [
+            "Mod File: C:\\Users\\Player\\.minecraft\\mods\\alphamod.jar",
+            "Mod File: /home/player/.minecraft/mods/alphamod.jar",
+        ] {
+            let result = analyze(line, &instance(), "crash.txt", "key".into(), &pack(&["alphamod", "superalphamod"]), &[]);
+            let names = result.candidates.iter().map(|item| item.name.as_str()).collect::<Vec<_>>();
+            assert_eq!(names, vec!["alphamod"], "{line}");
+        }
+        let result = analyze(
+            "Mod File: /home/player/.minecraft/mods/superalphamod.jar",
+            &instance(), "crash.txt", "key".into(), &pack(&["alphamod", "superalphamod"]), &[],
+        );
+        let names = result.candidates.iter().map(|item| item.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, vec!["superalphamod"], "a file name ending in another mod's name is not that mod");
+    }
+
+    #[test]
+    fn mod_ids_that_are_substrings_of_other_ids_do_not_match() {
+        let report = "Mod ID: alphamodextra\njava.lang.IllegalStateException: boom\n\tat com.alphamodextra.Core.run(Core.java:1)";
+        let result = analyze(report, &instance(), "crash.txt", "key".into(), &pack(&["alphamod", "alphamodextra"]), &[]);
+        let names = result.candidates.iter().map(|item| item.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, vec!["alphamodextra"]);
+    }
+
+    #[test]
+    fn analyses_saved_with_plain_text_evidence_still_load_with_kinds() {
+        let saved = serde_json::json!({
+            "filePath": "mods/alpha.jar", "name": "alpha",
+            "evidence": [
+                "Explicit mod ID in report: alpha",
+                "Appears in stack trace: com.alpha.Core.run(Core.java:1)",
+                "Possible relationship: declared required dependency a → b",
+                "Recent Modly-managed change on 2026-01-01 (Update) — context only",
+                "something else"
+            ]
+        });
+        let candidate: CrashCandidate = serde_json::from_value(saved).unwrap();
+        let kinds = candidate.evidence.iter().map(|item| item.kind).collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            vec![
+                CrashEvidenceKind::ExplicitModId,
+                CrashEvidenceKind::StackTrace,
+                CrashEvidenceKind::DeclaredDependency,
+                CrashEvidenceKind::RecentChange,
+                CrashEvidenceKind::Other,
+            ]
+        );
+        let round_trip: CrashCandidate =
+            serde_json::from_str(&serde_json::to_string(&candidate).unwrap()).unwrap();
+        assert_eq!(round_trip.evidence, candidate.evidence);
+        // The frontend (DIRECT_CRASH_EVIDENCE in pack-health.ts) relies on these exact names.
+        assert_eq!(
+            serde_json::to_value(CrashEvidence::new(CrashEvidenceKind::StackTrace, "x".into())).unwrap(),
+            serde_json::json!({"kind": "stackTrace", "detail": "x"})
+        );
+        for (kind, name) in [
+            (CrashEvidenceKind::ExplicitModId, "explicitModId"),
+            (CrashEvidenceKind::ModFileEntry, "modFileEntry"),
+            (CrashEvidenceKind::StackTrace, "stackTrace"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), serde_json::json!(name));
+        }
     }
 
     #[test]

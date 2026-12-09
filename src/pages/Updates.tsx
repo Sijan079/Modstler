@@ -48,6 +48,7 @@ import { useModUpdateJob } from "@/store/mod-update-job";
 import { useModChangeJobLock } from "@/store/mod-change-job-lock";
 import { startUpdateCheckJob, useUpdateCheckJob } from "@/store/update-check-job";
 import { normalizeSourceUrl } from "@/lib/mod-source-url";
+import { canReplaceArtifact } from "@/lib/update-requirements";
 import { readTableColumnWidths, saveTableColumnWidths } from "@/lib/table-column-widths";
 import type {
   ModFile,
@@ -812,18 +813,6 @@ function formatStatus(value: UpdateStatus) {
 function mergeUpdatedRows(rows: UpdateRow[], updatedRows: UpdateRow[]) {
   const updatedById = new Map(updatedRows.map((row) => [row.itemId, row]));
   return rows.map((row) => updatedById.get(row.itemId) ?? row);
-}
-
-function canReplaceArtifact(row: UpdateRow) {
-  return (
-    row.status === "updateAvailable" &&
-    !!row.latestFile &&
-    !!row.latestVersionId &&
-    !!row.projectId &&
-    row.matchConfidence === "exact" &&
-    row.confirmed &&
-    row.itemType === "mod"
-  );
 }
 
 

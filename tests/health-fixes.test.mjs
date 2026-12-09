@@ -49,11 +49,23 @@ const crash = (changedSince, candidates) => ({
 });
 
 test("a crash since the last change is an error that offers to disable its single likely cause", () => {
-  const [finding] = analyzePackHealth(crashTruth, instance, null, [], crash(false, [{ filePath: "mods/iris.jar", name: "Iris", evidence: ["mixin"] }])).findings;
+  const [finding] = analyzePackHealth(crashTruth, instance, null, [], crash(false, [{ filePath: "mods/iris.jar", name: "Iris", evidence: [{ kind: "stackTrace", detail: "Appears in stack trace: mixin" }] }])).findings;
   assert.equal(finding.category, "Crashes");
   assert.equal(finding.severity, "error");
   assert.equal(finding.title, "Game crashed: NoSuchMethodError");
   assert.deepEqual(finding.fix, { kind: "disable", filePath: "mods/iris.jar" });
+});
+
+test("a mod listed only as a dependency of the suspect is context, not a suspect", () => {
+  const truth = { instanceId: "pack", relationships: [], mods: [mod("mods/iris.jar", "iris", "1.0"), mod("mods/sodium.jar", "sodium", "1.0")] };
+  const [finding] = analyzePackHealth(truth, instance, null, [], crash(false, [
+    { filePath: "mods/iris.jar", name: "Iris", evidence: [{ kind: "stackTrace", detail: "Appears in stack trace: net.irisshaders.Core" }] },
+    { filePath: "mods/sodium.jar", name: "Sodium", evidence: [{ kind: "declaredDependency", detail: "Possible relationship: declared required dependency mods/iris.jar → mods/sodium.jar" }] },
+  ])).findings;
+  assert.deepEqual(finding.fix, { kind: "disable", filePath: "mods/iris.jar" });
+  assert.match(finding.detail, /Iris/);
+  assert.doesNotMatch(finding.detail, /Sodium/);
+  assert.doesNotMatch(finding.detail + finding.remediation, /cause/i);
 });
 
 test("a crash from before the latest change is only a note", () => {

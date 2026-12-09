@@ -27,6 +27,8 @@ use crate::models::settings::AppSettings;
 use crate::models::updates::{SavedUpdateCheck, UpdateRow};
 
 mod diagnostics;
+#[cfg(test)]
+use diagnostics::{COMMUNITY_CACHE_DAYS, CRASH_ANALYSES_KEPT_PER_INSTANCE};
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -3170,6 +3172,58 @@ mod tests {
             42
         );
         assert!(db.get_community_issue_cache("query-b").unwrap().is_none());
+    }
+
+    #[test]
+    fn crash_analyses_and_community_cache_are_pruned_on_save() {
+        let db = test_db();
+        let instance = db
+            .create_instance(CreateInstanceInput {
+                name: "Retention test".into(),
+                game_dir: "C:\\retention-test".into(),
+                loader: LoaderType::Fabric,
+                mc_version: Some("1.20.1".into()),
+            })
+            .unwrap();
+        let start = chrono::Utc::now() - chrono::Duration::days(1);
+        for index in 0..(CRASH_ANALYSES_KEPT_PER_INSTANCE + 5) {
+            let analysis: CrashAnalysis = serde_json::from_value(serde_json::json!({
+                "fingerprint": format!("report-{index:02}"), "instanceId": instance.id,
+                "sourcePath": "crash.txt",
+                "analyzedAt": (start + chrono::Duration::minutes(index as i64)).to_rfc3339(),
+                "stackFrames": [], "stackNamespaces": [], "unmappedFrames": [], "mentionedModIds": [],
+                "environment": [], "candidates": [], "recentChanges": []
+            }))
+            .unwrap();
+            db.save_crash_analysis(&analysis).unwrap();
+        }
+        assert!(db.get_crash_analysis(&instance.id, "report-00").unwrap().is_none());
+        assert!(db.get_crash_analysis(&instance.id, "report-04").unwrap().is_none());
+        assert!(db.get_crash_analysis(&instance.id, "report-05").unwrap().is_some());
+        assert_eq!(
+            db.get_latest_crash_analysis(&instance.id).unwrap().unwrap().fingerprint,
+            format!("report-{:02}", CRASH_ANALYSES_KEPT_PER_INSTANCE + 4)
+        );
+
+        {
+            let conn = db.conn.lock().unwrap();
+            let old = (chrono::Utc::now() - chrono::Duration::days(COMMUNITY_CACHE_DAYS + 1)).to_rfc3339();
+            conn.execute(
+                "INSERT INTO community_issue_cache (cache_key, fetched_at, issues_json) VALUES ('old', ?1, '[]')",
+                params![old],
+            )
+            .unwrap();
+            let recent = (chrono::Utc::now() - chrono::Duration::days(COMMUNITY_CACHE_DAYS - 1)).to_rfc3339();
+            conn.execute(
+                "INSERT INTO community_issue_cache (cache_key, fetched_at, issues_json) VALUES ('recent', ?1, '[]')",
+                params![recent],
+            )
+            .unwrap();
+        }
+        db.save_community_issue_cache("new", &[]).unwrap();
+        assert!(db.get_community_issue_cache("old").unwrap().is_none());
+        assert!(db.get_community_issue_cache("recent").unwrap().is_some());
+        assert!(db.get_community_issue_cache("new").unwrap().is_some());
     }
 
     fn seed_category_fixture(db: &Database) -> (String, String, String, String) {

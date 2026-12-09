@@ -639,8 +639,15 @@ export interface CrashAnalysis {
   loader: string | null;
   loaderVersion: string | null;
   environment: { label: string; value: string }[];
-  candidates: { filePath: string; name: string; evidence: string[] }[];
+  candidates: { filePath: string; name: string; evidence: CrashEvidence[] }[];
   recentChanges: string[];
+}
+
+/** Direct kinds come from the crash report itself; the rest are context only. */
+export type CrashEvidenceKind = "explicitModId" | "modFileEntry" | "stackTrace" | "declaredDependency" | "recentChange" | "other";
+export interface CrashEvidence {
+  kind: CrashEvidenceKind;
+  detail: string;
 }
 
 export interface CommunitySearchResult {

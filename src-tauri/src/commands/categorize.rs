@@ -198,8 +198,12 @@ async fn ask_gemini(instance_id: &str, key: &str, prompt: String) -> Result<Vec<
     }).await?;
     let text = response.pointer("/candidates/0/content/parts/0/text").and_then(|value| value.as_str())
         .ok_or_else(|| "Gemini didn't return any categories. Try again later.".to_string())?;
-    // A malformed reply leaves the batch uncategorised instead of failing the whole run.
-    Ok(serde_json::from_str(text).unwrap_or_default())
+    parse_answers(text)
+}
+
+/// A malformed reply fails only this batch, so its mods aren't marked as tried and the next scan asks again.
+fn parse_answers(text: &str) -> Result<Vec<Answer>, String> {
+    serde_json::from_str(text).map_err(|error| format!("Gemini returned categories that couldn't be read: {error}"))
 }
 
 /// Writes to the Logs page, tagged with the instance's name. Logging never fails the caller.
@@ -365,7 +369,7 @@ pub async fn apply_mod_categories(instance_id: String, assignments: Vec<Category
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_new_names, build_prompt, category_key, history_choice, match_answers, match_new_answers, Answer, ModEvidence, EXISTING_PROMPT};
+    use super::{allowed_new_names, build_prompt, category_key, history_choice, match_answers, match_new_answers, parse_answers, Answer, ModEvidence, EXISTING_PROMPT};
     use crate::models::category::InstanceCategory;
 
     fn category(id: &str, name: &str) -> InstanceCategory {
@@ -448,5 +452,14 @@ mod tests {
         let proposals = match_new_answers(vec![answer(1, "qol"), answer(2, "Food and Farming"), answer(3, "Performance")], &batch(), &allowed);
         assert_eq!(proposals.iter().map(|item| (item.mod_name.as_str(), item.name.as_str())).collect::<Vec<_>>(),
             vec![("Sodium", "QoL"), ("Farmer's Delight", "Food & Farming")]);
+    }
+
+    #[test]
+    fn malformed_reply_fails_the_batch_instead_of_counting_as_no_answer() {
+        assert_eq!(parse_answers(r#"[{"index": 1, "category": "QoL"}]"#).unwrap().len(), 1);
+        assert!(parse_answers("[]").unwrap().is_empty());
+        for garbled in ["", "not json", r#"[{"index": 1"#, r#"{"index": 1, "category": "QoL"}"#] {
+            assert!(parse_answers(garbled).is_err(), "{garbled:?} should fail");
+        }
     }
 }

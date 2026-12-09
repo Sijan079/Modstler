@@ -4,8 +4,8 @@ use tauri::command;
 
 use crate::models::community::CommunitySearchResult;
 use crate::services::community::{
-    cache_key, client, fresh, rank_issues, resolve_source, search_github, search_query,
-    source_from_saved_mod, GitHubIssue, MAX_REMOTE_CANDIDATES,
+    cache_key, client, fresh, rank_issues, resolve_source, reusable_source, search_github,
+    search_query, source_from_saved_mod, GitHubIssue, MAX_REMOTE_CANDIDATES,
 };
 use crate::services::crash::snapshot_current;
 use crate::state::with_state;
@@ -65,20 +65,7 @@ pub async fn search_crash_community(
                 .map_err(|error| error.to_string())
         })?;
         let source = match stored {
-            Some(source)
-                if source.project_id == initial.project_id
-                    && (source.provider != "local" || source.source_url == initial.source_url)
-                    && fresh(
-                        &source.checked_at,
-                        if source.status == "providerError" {
-                            1
-                        } else {
-                            24
-                        },
-                    ) =>
-            {
-                source
-            }
+            Some(source) if reusable_source(&source, &initial) => source,
             _ => {
                 result.from_cache = false;
                 let resolved = resolve_source(&http, initial).await;
@@ -226,5 +213,80 @@ async fn fetch_or_stale(
                 Ok(Vec::new())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::community::CommunityIssue;
+
+    fn cached_report() -> CommunityIssue {
+        CommunityIssue {
+            candidate_file_path: "mods/alpha.jar".into(),
+            number: 7,
+            title: "Older report".into(),
+            url: "https://github.com/acme/alpha/issues/7".into(),
+            state: "open".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            authority: "similar".into(),
+            duplicate_of: None,
+            similarities: vec![],
+            differences: vec![],
+        }
+    }
+
+    fn failed_search(
+        error: &str,
+        stale: Option<&(String, Vec<CommunityIssue>)>,
+    ) -> (Vec<CommunityIssue>, CommunitySearchResult, bool) {
+        let analysis = crate::services::community::tests::analysis();
+        let mut result = CommunitySearchResult {
+            fingerprint: analysis.fingerprint.clone(),
+            fetched_at: String::new(),
+            from_cache: true,
+            sources: vec![],
+            reports: vec![],
+            warnings: vec![],
+        };
+        let mut unavailable = false;
+        // A recorded failure for this query means no network request is made.
+        let mut query_results = HashMap::from([("query".to_string(), Err(error.to_string()))]);
+        let reports = tauri::async_runtime::block_on(fetch_or_stale(
+            &reqwest::Client::new(),
+            "acme/alpha",
+            "query",
+            "key",
+            &analysis.candidates[0],
+            None,
+            &analysis,
+            stale,
+            &mut result,
+            &mut unavailable,
+            &mut query_results,
+        ))
+        .unwrap();
+        (reports, result, unavailable)
+    }
+
+    #[test]
+    fn rate_limit_falls_back_to_older_cache_and_stops_further_github_calls() {
+        let stale = ("2026-01-01T00:00:00Z".to_string(), vec![cached_report()]);
+        let (reports, result, unavailable) = failed_search(
+            "GitHub search is rate limited or inaccessible for acme/alpha",
+            Some(&stale),
+        );
+        assert_eq!(reports.len(), 1);
+        assert!(unavailable, "later candidates must skip GitHub");
+        assert!(!result.from_cache);
+        assert!(result.warnings.iter().any(|warning| warning.contains("older cached reports")));
+    }
+
+    #[test]
+    fn network_failure_without_cache_returns_no_reports_but_keeps_investigating() {
+        let (reports, result, unavailable) = failed_search("error sending request: dns error", None);
+        assert!(reports.is_empty());
+        assert!(!unavailable, "a single network error does not block other repositories");
+        assert!(result.warnings.iter().any(|warning| warning.contains("Could not search acme/alpha")));
     }
 }

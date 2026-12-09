@@ -1,5 +1,11 @@
 use super::*;
 
+/// Retention: each instance keeps its newest crash analyses; older ones are deleted on save.
+pub const CRASH_ANALYSES_KEPT_PER_INSTANCE: usize = 20;
+/// Retention: community search results older than this are deleted on save. Until then they
+/// remain available as an offline fallback when GitHub cannot be reached.
+pub const COMMUNITY_CACHE_DAYS: i64 = 30;
+
 impl Database {
     pub fn get_crash_analysis(
         &self,
@@ -45,6 +51,11 @@ impl Database {
         conn.execute(
             "INSERT OR REPLACE INTO crash_analyses (instance_id, fingerprint, analyzed_at, analysis_json) VALUES (?1, ?2, ?3, ?4)",
             params![analysis.instance_id, analysis.fingerprint, analysis.analyzed_at, serde_json::to_string(analysis)?],
+        )?;
+        conn.execute(
+            "DELETE FROM crash_analyses WHERE instance_id = ?1 AND fingerprint NOT IN (
+                SELECT fingerprint FROM crash_analyses WHERE instance_id = ?1 ORDER BY analyzed_at DESC LIMIT ?2)",
+            params![analysis.instance_id, CRASH_ANALYSES_KEPT_PER_INSTANCE as i64],
         )?;
         Ok(())
     }
@@ -128,6 +139,19 @@ impl Database {
              ON CONFLICT(cache_key) DO UPDATE SET fetched_at=excluded.fetched_at, issues_json=excluded.issues_json",
             params![cache_key, chrono::Utc::now().to_rfc3339(), serde_json::to_string(issues)?],
         )?;
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(COMMUNITY_CACHE_DAYS);
+        let mut statement = conn.prepare("SELECT cache_key, fetched_at FROM community_issue_cache")?;
+        let expired = statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            .filter_map(|row| row.ok())
+            .filter(|(_, fetched_at)| {
+                chrono::DateTime::parse_from_rfc3339(fetched_at).map_or(true, |at| at < cutoff)
+            })
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        for key in expired {
+            conn.execute("DELETE FROM community_issue_cache WHERE cache_key = ?1", params![key])?;
+        }
         Ok(())
     }
 }

@@ -2441,6 +2441,67 @@ mod tests {
     }
 
     #[test]
+    fn crash_analysis_goes_stale_after_a_modstler_change_and_ignores_failed_changes() {
+        use crate::models::crash::CrashEvidenceKind;
+        use crate::services::crash::{analyze_saved, snapshot_current};
+        let f = Fixture::new();
+        let alpha = f.root.join("game/mods/alphamod.jar");
+        f.jar(&alpha, "alphamod", "1.0.0");
+        let alpha_id = f.saved_mod(&alpha);
+        let bravo = f.root.join("game/mods/bravomod.jar");
+        f.jar(&bravo, "bravomod", "1.0.0");
+        let bravo_id = f.saved_mod(&bravo);
+        let report = f.root.join("crash.txt");
+        fs::write(
+            &report,
+            "java.lang.IllegalStateException: boom\n\tat com.alphamod.Core.run(Core.java:1)\n\tat com.bravomod.Hook.run(Hook.java:2)",
+        )
+        .unwrap();
+        let report = report.to_string_lossy().to_string();
+
+        // A change that fails and is undone must not appear as a recent change.
+        let failing = preview_change(
+            &f.state,
+            f.request(ChangeKind::Remove, Some(bravo_id.clone()), None),
+            None,
+        )
+        .unwrap();
+        TEST_FAULTS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert(failing.id.clone(), TestFault::AfterBackup);
+        assert!(apply_change(&f.state, &failing.id).is_err());
+        let first = analyze_saved(&f.state, &f.instance_id, &report).unwrap();
+        assert_eq!(first.candidates.len(), 2);
+        assert!(first
+            .candidates
+            .iter()
+            .flat_map(|candidate| &candidate.evidence)
+            .all(|item| item.kind != CrashEvidenceKind::RecentChange));
+        assert!(snapshot_current(&f.state, &f.instance_id, &first.fingerprint).unwrap());
+
+        // Removing a candidate through a reviewed plan makes the old analysis stale,
+        // so community search and crash-linked actions must re-analyze first.
+        let plan = preview_change(
+            &f.state,
+            f.request(ChangeKind::Remove, Some(alpha_id), None),
+            None,
+        )
+        .unwrap();
+        assert!(apply_change(&f.state, &plan.id).unwrap().verified);
+        assert!(!snapshot_current(&f.state, &f.instance_id, &first.fingerprint).unwrap());
+        let second = analyze_saved(&f.state, &f.instance_id, &report).unwrap();
+        assert_ne!(second.fingerprint, first.fingerprint);
+        assert_eq!(
+            second.candidates.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(),
+            vec!["bravomod"],
+            "the removed mod is no longer a candidate"
+        );
+        assert!(f.state.db.get_mod_by_id(&bravo_id).unwrap().is_some());
+    }
+
+    #[test]
     fn stage_cleanup_removes_only_old_files_with_modly_plan_names() {
         let root =
             std::env::temp_dir().join(format!("modly-stage-cleanup-test-{}", uuid::Uuid::new_v4()));

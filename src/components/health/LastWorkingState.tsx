@@ -75,7 +75,7 @@ export function LastWorkingState({ instance, checkedAt, onRolledBack }: { instan
         <History aria-hidden="true" className="h-5 w-5 shrink-0 text-[var(--color-primary)]" />
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)} className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)]">
           <span className="min-w-0">
-            <strong className="block text-sm">{changes.length} {changes.length === 1 ? "change" : "changes"} since the last healthy check</strong>
+            <strong className="block text-sm">{changes.length} {changes.length === 1 ? "change" : "changes"} since the last check with no errors</strong>
             <span className="block text-xs text-[var(--color-muted-foreground)]">{savedAt}</span>
           </span>
           <ChevronDown aria-hidden="true" className={`ml-auto h-4 w-4 shrink-0 text-[var(--color-muted-foreground)] transition-transform duration-200 motion-reduce:transition-none ${expanded ? "" : "-rotate-90"}`} />
@@ -98,7 +98,7 @@ export function LastWorkingState({ instance, checkedAt, onRolledBack }: { instan
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Roll back {undoable.length} {undoable.length === 1 ? "change" : "changes"}?</DialogTitle>
-          <DialogDescription>Puts these mods back the way they were at the last healthy check ({savedAt}).</DialogDescription>
+          <DialogDescription>Puts these mods back the way they were at the last check with no errors ({savedAt}).</DialogDescription>
         </DialogHeader>
         {outside > 0 && <p className="text-sm text-[var(--color-muted-foreground)]">{outside} {outside === 1 ? "change was" : "changes were"} made outside Modstler and will stay as {outside === 1 ? "it is" : "they are"}.</p>}
         {error && <p role="alert" className="text-sm text-[var(--color-destructive)]">{error}</p>}
