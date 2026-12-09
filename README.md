@@ -10,6 +10,10 @@
 
 Modpacks grow messy fast. A folder full of JARs makes it hard to tell what depends on what, which files need updates, or what might break if you remove something. Modstler gives you one place to understand and maintain the packs you already play.
 
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" alt="Modstler dashboard with pack counts, health summary and category composition" width="900" />
+</p>
+
 ## Your pack, explained
 
 - **Wondering what a mod needs?** Scan your instance to see installed mods, their declared relationships, and missing or conflicting dependencies. Add relationships yourself when a mod does not declare them.
@@ -17,8 +21,17 @@ Modpacks grow messy fast. A folder full of JARs makes it hard to tell what depen
 - **Trying to diagnose a crash?** Inspect pack health findings and analyze a crash report or log for leads tied to your installed mods. Copy a finding when you need to share it.
 - **Cleaning out an old pack?** Mark unwanted mods, preview what removal affects, and delete selections together. Manage resource packs, shader packs, and datapacks from the same app.
 - **Want a safe copy before experimenting?** Duplicate an instance with its contents, or export a ZIP with the parts you choose.
+- **Tired of sorting mods by hand?** With a free Gemini API key, a scan can put new mods into your own categories, and Discover can build a profile of your pack to recommend mods that fit it.
 
 Modstler also lets you organize mods with colored categories, edit config files with automatic saving, copy content between instances, and keep an eye on scans and file changes in the Workers page. Background work continues as you move around the app.
+
+## Screenshots
+
+| Mods and categories | Updates |
+|---|---|
+| ![Mods list with colored categories, loader and side](docs/screenshots/mods.png) | ![Update check with provider links](docs/screenshots/updates.png) |
+| **Pack Health** | **Relationships** |
+| ![Pack Health findings](docs/screenshots/pack-health.png) | ![Relationship graph of mods and their dependencies](docs/screenshots/relationships.png) |
 
 ## Get started
 
