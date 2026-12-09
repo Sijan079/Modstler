@@ -67,3 +67,17 @@ export function changeFindings(plan: ChangePlan, instance: Pick<Instance, "loade
     (plan.newFilePath !== null && plan.newFilePath !== plan.oldFilePath && finding.filePaths.includes(plan.newFilePath)) ||
     !old.has(`${finding.code}:${finding.title}:${finding.detail}`));
 }
+
+/** Reads the backend's apply error (see apply_stored_change) to say whether the pack needs manual recovery. */
+export function describeApplyFailure(message: string): { headline: string | null; needsRecovery: boolean } {
+  if (message.includes("Rollback incomplete")) {
+    return { headline: "The change failed and could not be fully undone. Restore it from the recovery point below.", needsRecovery: true };
+  }
+  if (message.includes("rolled-back")) {
+    return { headline: "The change failed and was undone. Your pack files are back to how they were.", needsRecovery: false };
+  }
+  if (message.includes("failed-before-mutation")) {
+    return { headline: "The change failed before any pack files were touched. Your pack is unchanged.", needsRecovery: false };
+  }
+  return { headline: null, needsRecovery: false };
+}

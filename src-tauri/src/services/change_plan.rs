@@ -2065,6 +2065,34 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn disk_full_while_staging_reports_it_and_leaves_no_partial_file() {
+        struct DiskFullAfterFirstChunk(bool);
+        impl Read for DiskFullAfterFirstChunk {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if self.0 {
+                    return Err(io::Error::from(io::ErrorKind::StorageFull));
+                }
+                self.0 = true;
+                buffer[0] = b'x';
+                Ok(1)
+            }
+        }
+        let root =
+            std::env::temp_dir().join(format!("modly-disk-full-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("candidate.part");
+        let error = super::copy_reader_to_pack_stage(DiskFullAfterFirstChunk(false), &target, "unused")
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::StorageFull),
+            "{error}"
+        );
+        assert!(!target.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn locked_jar_cannot_be_planned_or_mutated() {
@@ -2301,6 +2329,115 @@ mod tests {
             .to_string()
             .contains("expected SHA-256"));
         assert!(!f.root.join("game/mods/candidate.jar").exists());
+    }
+
+    /// Builds a remove or update plan for example.jar, then runs `block` on the
+    /// live JAR between preview and apply, as a running game or antivirus might.
+    fn apply_with_jar_blocked_after_preview(
+        kind: ChangeKind,
+        block: impl FnOnce(&Path) -> Option<File>,
+    ) -> (Fixture, PathBuf, String, String, anyhow::Result<crate::models::change_plan::ChangeApplyResult>) {
+        let f = Fixture::new();
+        let old = f.root.join("game/mods/example.jar");
+        f.jar(&old, "example", "1.0.0");
+        let id = f.saved_mod(&old);
+        let original_hash = hash_file(&old).unwrap();
+        let candidate = f.root.join("example-2.jar");
+        f.jar(&candidate, "example", "2.0.0");
+        let source = (kind == ChangeKind::Update).then_some(candidate.as_path());
+        let plan = preview_change(&f.state, f.request(kind, Some(id.clone()), source), None).unwrap();
+        let handle = block(&old);
+        let result = apply_change(&f.state, &plan.id);
+        drop(handle);
+        (f, old, id, original_hash, result)
+    }
+
+    #[test]
+    fn jar_locked_after_preview_fails_apply_and_leaves_pack_unchanged() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for kind in [ChangeKind::Remove, ChangeKind::Update] {
+            let (f, old, id, original_hash, result) = apply_with_jar_blocked_after_preview(kind, |path| {
+                Some(fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap())
+            });
+            let error = result.expect_err("locked JAR must not apply").to_string();
+            assert!(!error.contains("Rollback incomplete"), "{kind:?}: {error}");
+            assert_eq!(hash_file(&old).unwrap(), original_hash, "{kind:?}");
+            assert!(f.state.db.get_mod_by_id(&id).unwrap().is_some(), "{kind:?}");
+            assert!(!f.root.join("game/mods/example-2.jar").exists(), "{kind:?}");
+            let history = list_change_history(&f.state, &f.instance_id).unwrap();
+            assert!(history.iter().all(|backup| backup.status != "applied"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn read_only_jar_either_changes_fully_or_leaves_pack_unchanged() {
+        for kind in [ChangeKind::Remove, ChangeKind::Update] {
+            let (f, old, id, original_hash, result) = apply_with_jar_blocked_after_preview(kind, |path| {
+                let mut permissions = fs::metadata(path).unwrap().permissions();
+                permissions.set_readonly(true);
+                fs::set_permissions(path, permissions).unwrap();
+                None
+            });
+            match result {
+                Ok(applied) => {
+                    assert!(applied.verified, "{kind:?}");
+                    assert!(!old.exists() || hash_file(&old).unwrap() != original_hash, "{kind:?}");
+                }
+                Err(error) => {
+                    let error = error.to_string();
+                    assert!(!error.contains("Rollback incomplete"), "{kind:?}: {error}");
+                    assert_eq!(hash_file(&old).unwrap(), original_hash, "{kind:?}");
+                    assert!(f.state.db.get_mod_by_id(&id).unwrap().is_some(), "{kind:?}");
+                }
+            }
+            for entry in fs::read_dir(f.root.join("game/mods")).unwrap().flatten() {
+                let mut permissions = entry.metadata().unwrap().permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(entry.path(), permissions);
+            }
+        }
+    }
+
+    #[test]
+    fn restore_refuses_changed_files_and_cannot_run_twice() {
+        let f = Fixture::new();
+        let old = f.root.join("game/mods/example.jar");
+        f.jar(&old, "example", "1.0.0");
+        let id = f.saved_mod(&old);
+        let original_hash = hash_file(&old).unwrap();
+        let candidate = f.root.join("example.jar");
+        f.jar(&candidate, "example", "2.0.0");
+        let plan = preview_change(
+            &f.state,
+            f.request(ChangeKind::Update, Some(id), Some(&candidate)),
+            None,
+        )
+        .unwrap();
+        let backup_id = apply_change(&f.state, &plan.id).unwrap().backup_id.unwrap();
+        let installed = fs::read(&old).unwrap();
+
+        // Someone edits the installed JAR outside Modstler: restore must not overwrite it.
+        fs::write(&old, b"newer work").unwrap();
+        let error = restore_backup(&f.state, &f.instance_id, &backup_id)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("changed since backup"), "{error}");
+        assert_eq!(fs::read(&old).unwrap(), b"newer work");
+        assert_eq!(
+            list_change_history(&f.state, &f.instance_id).unwrap()[0].status,
+            "applied",
+            "a refused restore keeps the recovery point usable"
+        );
+
+        fs::write(&old, installed).unwrap();
+        assert!(restore_backup(&f.state, &f.instance_id, &backup_id).unwrap().verified);
+        assert_eq!(hash_file(&old).unwrap(), original_hash);
+        let again = restore_backup(&f.state, &f.instance_id, &backup_id)
+            .unwrap_err()
+            .to_string();
+        assert!(again.contains("not restorable"), "{again}");
+        assert_eq!(hash_file(&old).unwrap(), original_hash);
     }
 
     #[test]

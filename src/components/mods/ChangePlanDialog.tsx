@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
-import { changeFindings } from "@/lib/change-plan";
+import { changeFindings, describeApplyFailure } from "@/lib/change-plan";
 import { startModDeletionJob, useModDeletionJob } from "@/store/mod-deletion-job";
 import { releasePlannedDownloads, startModUpdateJob, useModUpdateJob } from "@/store/mod-update-job";
 import { resolveUpdates, type RequirementIo, type UpdateResolution } from "@/lib/update-requirements";
@@ -315,6 +315,7 @@ function SingleChangePlanDialog({ requests, instance, copyDestinationName, copyS
     finally { releaseModChangeJob("single"); setBusy(false); }
   };
   const name = (path: string) => path.split(/[\\/]/).pop() ?? path;
+  const failure = error ? describeApplyFailure(error) : null;
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
@@ -327,7 +328,7 @@ function SingleChangePlanDialog({ requests, instance, copyDestinationName, copyS
         </DialogHeader>
         {busy && <p className="text-sm text-[var(--color-muted-foreground)]">{plan ? "Applying and rescanning…" : "Validating candidate and preparing review…"}</p>}
         {(updateRunning || deletionRunning) && <p role="status" className="text-sm text-[var(--color-muted-foreground)]">Another mod change is in progress. This review will refresh when it finishes.</p>}
-        {error && <div role="alert" className="rounded-md border border-[var(--color-destructive)] p-3 text-sm text-[var(--color-destructive)]">{error}{completed > 0 && <p>{completed} earlier change(s) succeeded; review the pack before retrying.</p>}{error.includes("Backup ID") && <p className="mt-2">Open Mods → Tools → Restore mod change to inspect the saved recovery point.</p>}</div>}
+        {error && <div role="alert" className="rounded-md border border-[var(--color-destructive)] p-3 text-sm text-[var(--color-destructive)]">{failure?.headline && <p className="mb-1 font-semibold">{failure.headline}</p>}{error}{completed > 0 && <p>{completed} earlier change(s) succeeded; review the pack before retrying.</p>}{(failure?.needsRecovery || (!failure?.headline && error.includes("Backup ID"))) && <p className="mt-2">Open Mods → Tools → Restore mod change to inspect the saved recovery point.</p>}</div>}
         {plan && <div className="space-y-3 text-sm">
           <div className="rounded-md border border-[var(--color-border)] p-3">
             <strong>{plan.candidate?.name ?? (plan.oldFilePath ? name(plan.oldFilePath) : "Mod")}</strong>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { proposedTruth, changeFindings } from "../src/lib/change-plan.ts";
+import { proposedTruth, changeFindings, describeApplyFailure } from "../src/lib/change-plan.ts";
 
 const base = JSON.parse(readFileSync(new URL("./fixtures/phase2/pack.json", import.meta.url), "utf8"));
 const instance = { loader: "fabric", mcVersion: "1.20.1" };
@@ -54,4 +54,20 @@ test("same-filename update does not report an unchanged compatibility warning", 
   change.truth.mods[0].observed.loader = "forge";
   change.candidate.loader = "forge";
   assert.ok(!changeFindings(change, instance).some((finding) => finding.code === "loaderMismatch"));
+});
+
+test("apply failures say whether the pack was left unchanged or needs manual recovery", () => {
+  const rolledBack = describeApplyFailure("Change failed; rolled-back: Injected failure after backup. Backup ID: abc");
+  assert.equal(rolledBack.needsRecovery, false);
+  assert.match(rolledBack.headline, /undone/);
+
+  const untouched = describeApplyFailure("Change failed; failed-before-mutation: disk full. Backup ID: abc");
+  assert.equal(untouched.needsRecovery, false);
+  assert.match(untouched.headline, /unchanged/);
+
+  const broken = describeApplyFailure("Change failed: copy error. Rollback incomplete: restore old: denied. Backup ID: abc");
+  assert.equal(broken.needsRecovery, true);
+  assert.match(broken.headline, /could not be fully undone/);
+
+  assert.equal(describeApplyFailure("Pack changed since preview; review a new plan").headline, null);
 });
